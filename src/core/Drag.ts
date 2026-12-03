@@ -97,6 +97,16 @@ export class DragController {
     this.raycaster.params.Points = { threshold: Math.max(0.04, camDist * 0.015) };
   }
 
+  // Which hit a press or hover acts on. Normally the nearest. A point cloud
+  // (the galaxy's stars) yields to a solid object on the same ray: a black
+  // hole sits inside a crowd of stars, so the nearest hit is nearly always a
+  // star in front of it and the hole could never be grabbed.
+  private primaryHit(hits: THREE.Intersection[]): THREE.Intersection | undefined {
+    const first = hits[0];
+    if (!first || !(first.object as THREE.Points).isPoints) return first;
+    return hits.find(h => !(h.object as THREE.Points).isPoints) ?? first;
+  }
+
   private onDown = (ev: PointerEvent) => {
     if (ev.button !== 0) return;
     this.setNdc(ev);
@@ -112,18 +122,19 @@ export class DragController {
       return;
     }
     this.bgClickStart = null;
-    const target = this.regimePick(hits[0]);
+    const hit = this.primaryHit(hits)!;
+    const target = this.regimePick(hit);
     if (!target) return;
     if (target.clickOnly) {
       // Selectable-only target: leave OrbitControls alone and just remember
       // the press, so a release without movement counts as a click on it.
-      this.clickOnlyStart = { target, hoverInfo: this.regimeHover(hits[0]), x: ev.clientX, y: ev.clientY, t: performance.now() };
+      this.clickOnlyStart = { target, hoverInfo: this.regimeHover(hit), x: ev.clientX, y: ev.clientY, t: performance.now() };
       return;
     }
     // ARM a pending pickup. Don't grab yet.
     this.pending = {
       target,
-      hoverInfo: this.regimeHover(hits[0]),
+      hoverInfo: this.regimeHover(hit),
       downX: ev.clientX, downY: ev.clientY,
       downT: performance.now(),
       pointerId: ev.pointerId
@@ -190,12 +201,12 @@ export class DragController {
     this.setPointsThreshold(cam);
     this.raycaster.setFromCamera(this.pointerNdc, cam);
     const hits = this.raycaster.intersectObjects(this.getDraggables().children, true);
-    const hit = hits[0];
+    const hit = this.primaryHit(hits);
     const overDraggable = !!hit && !!this.regimePick(hit);
     this.cursor.classList.toggle('active', overDraggable);
     this.canvas.classList.toggle('grab', overDraggable);
     this.onHover(
-      overDraggable ? this.regimeHover(hit) : null,
+      overDraggable ? this.regimeHover(hit!) : null,
       ev.clientX, ev.clientY
     );
   };

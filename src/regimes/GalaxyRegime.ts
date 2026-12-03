@@ -132,6 +132,7 @@ export class GalaxyRegime extends Regime {
   private sgRd = SG_RD;
   // Self-gravity (PM N-body) state. sgActive = the disk has been seeded.
   private sgActive = false;
+  private centralGrab: THREE.Mesh | null = null;
   private sgPrevCx = 0; private sgPrevCy = 0; private sgPrevCz = 0;  // for SMBH-drag follow
   private sgKhatRe: Float64Array | null = null;
   private sgKhatIm: Float64Array | null = null;
@@ -233,6 +234,12 @@ export class GalaxyRegime extends Regime {
       // whole galaxy — anything larger looks like a glass dome.
       const halo = makeBHHalo(radius * 6);
       mesh.add(halo);
+      // Invisible grab handle. The hole itself is only a few pixels wide from
+      // most of the galaxy view; this keeps a finger-sized target on it.
+      // Raycasts ignore visibility, so it is pickable but never drawn.
+      this.centralGrab = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshBasicMaterial());
+      this.centralGrab.visible = false;
+      mesh.add(this.centralGrab);
       this.bhs.push({
         mesh,
         body: { id: 'bh-central', pos: [cx, 0, cz], vel: [0, 0, 0], mass: simMass, fixed: true },
@@ -1076,6 +1083,10 @@ export class GalaxyRegime extends Regime {
     const VISUAL_BH_SCALE = 0.25;
     for (const bh of this.bhs) {
       bh.mesh.scale.setScalar((bh.isCentral ? smbhGrowth : 1) * VISUAL_BH_SCALE);
+      if (bh.isCentral && this.centralGrab) {
+        // About 2 % of the view height in radius, whatever the zoom.
+        this.centralGrab.scale.setScalar(0.02 * this.camera.position.distanceTo(bh.mesh.position) / bh.mesh.scale.x);
+      }
     }
     for (const b of this.bhs) b.mesh.tick(this.time);
 

@@ -689,7 +689,7 @@ export class SystemRegime extends Regime {
         const sec = P / Math.abs(this.yearsPerSec);
         rows.push({ k: 'one orbit on screen', v: sec < 120 ? `${sec.toPrecision(3)} s` : sec < 7200 ? `${(sec / 60).toPrecision(3)} min` : `${(sec / 3600).toPrecision(3)} h` });
       }
-      return { title: `Planet ${Number(ud.index) + 1}`, rows, note: 'Period from Kepler\'s third law, P² = a³/M. Gravity here is Newtonian by the paper\'s carrier rule. Planet sizes are not to scale.' };
+      return { title: `Planet ${Number(ud.index) + 1}`, rows, note: 'Period from Kepler\'s third law, P² = a³/M. Gravity here is Newtonian by the paper\'s carrier rule. Drag to a new distance and it is set down on the circular orbit there, v² = GM/r. Planet sizes are not to scale.' };
     }
     if (ud?.type === 'star') {
       return { title: 'Star', rows: [{ k: 'mass', v: `${msun.toFixed(2)} M☉` }, { k: 'main-sequence life', v: `${this.starLifetime < 1 ? (this.starLifetime * 1000).toFixed(0) + ' Myr' : this.starLifetime.toFixed(1) + ' Gyr'}` }, rateRow],
@@ -703,6 +703,13 @@ export class SystemRegime extends Regime {
     const ud  = obj.userData;
     if (ud?.type === 'planet') {
       const pv = this.planets[ud.index as number];
+      // The orbit's sense and plane before the grab: L = r × v about the star.
+      const st = this.starBody, b = pv.body;
+      const r0 = [b.pos[0] - st.pos[0], b.pos[1] - st.pos[1], b.pos[2] - st.pos[2]];
+      const v0 = [b.vel[0] - st.vel[0], b.vel[1] - st.vel[1], b.vel[2] - st.vel[2]];
+      const L = new THREE.Vector3(r0[1] * v0[2] - r0[2] * v0[1], r0[2] * v0[0] - r0[0] * v0[2], r0[0] * v0[1] - r0[1] * v0[0]);
+      if (L.lengthSq() < 1e-12) L.set(0, -1, 0); else L.normalize();
+      let moved = false;
       return {
         id: pv.body.id,
         object: obj,
@@ -710,10 +717,23 @@ export class SystemRegime extends Regime {
         onDragMove: (p) => {
           pv.body.pos[0] = p.x; pv.body.pos[1] = p.y; pv.body.pos[2] = p.z;
           pv.body.fixed = true;
+          moved = true;
         },
-        onDragEnd: (v) => {
+        onDragEnd: () => {
           pv.body.fixed = false;
-          pv.body.vel[0] = v.x; pv.body.vel[1] = v.y; pv.body.vel[2] = v.z;
+          if (!moved) return;            // held but never moved: orbit untouched
+          // Set the planet down on the circular orbit at its new distance,
+          // v² = GM/r, circling the same way as before. Released at rest it
+          // would have no angular momentum and fall straight into the star.
+          const rv = new THREE.Vector3(b.pos[0] - st.pos[0], b.pos[1] - st.pos[1], b.pos[2] - st.pos[2]);
+          const r = Math.max(rv.length(), 1e-3);
+          const t = new THREE.Vector3().crossVectors(L, rv);
+          if (t.lengthSq() < 1e-9 * r * r) t.crossVectors(new THREE.Vector3(1, 0, 0), rv);   // dropped on the orbit's axis
+          t.normalize().multiplyScalar(Math.sqrt(G_SIM * st.mass / r));
+          b.vel[0] = st.vel[0] + t.x; b.vel[1] = st.vel[1] + t.y; b.vel[2] = st.vel[2] + t.z;
+          // Keep the integrator's step fine enough if this is now the innermost orbit.
+          const rStep = Math.max(r, 4);
+          this.innerPeriodSim = Math.min(this.innerPeriodSim, 2 * Math.PI * Math.sqrt(rStep ** 3 / (G_SIM * st.mass)));
           this.telegrapher.emit(
             new THREE.Vector3(pv.body.pos[0], pv.body.pos[1], pv.body.pos[2]),
             400, 0.7
