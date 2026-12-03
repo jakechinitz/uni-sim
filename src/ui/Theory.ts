@@ -91,8 +91,13 @@ const GROUPS: Group[] = [
         note: 'Particle-mesh gravity among 24,000 stars with warm Toomre-stable initial conditions. Bars and arms that appear are emergent. The disk is razor-thin and the stock is taken at its equilibrium, not evolved.',
       },
       {
-        what: 'Central black hole in the disk', status: 'method',
-        note: 'The central mass is a body in the same field: the stars pull it and it pulls them back with the same softened force. Drag it and only the hole moves. It then falls back through the disk and its swing dies away through the stars\' own pull (dynamical friction), with no damping added. Shift-drag lifts it out of the plane, where the director is the 3D radial direction from the disk centre. The stars are confined to their plane, so the up-and-down swing fades more slowly than a real disk would damp it. The small black holes are test bodies in that field. The central mass that acts on the stars is a softened core, lighter than the mass shown on the hole\'s label.',
+        what: 'Vertical motion of the disk', status: 'method',
+        eq: 'a_y = −2πGΣ tanh(y/z₀)  (isothermal sheet)',
+        note: 'Stars move up and down under the sheet\'s own Newtonian pull, with heights drawn from ρ ∝ sech²(y/z₀) and σ_y² = πGΣz₀. In-plane gravity is still solved on a flat mesh.',
+      },
+      {
+        what: 'Moving the central black hole', status: 'decor',
+        note: 'An interaction device, not a claim. A real central black hole is far too light to move a galaxy. Here the carrier\'s response, the extra pull the paper assigns to the galaxy as a whole, is anchored on the hole together with a softened central mass. The stars\' own gravity stays with the stars. Move the hole and the anchor follows it smoothly; the disk, held together by its own gravity, travels to it and settles. With the hole at the centre the solve is the ordinary one.',
       },
     ],
   },
