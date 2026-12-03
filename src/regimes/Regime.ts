@@ -37,6 +37,8 @@ export interface DragTarget {
   // Selectable but not movable: a press never grabs it, so dragging over it
   // orbits the camera as usual; a click still selects it.
   clickOnly?: boolean;
+  /** Drag in this plane (through worldPos) instead of the screen plane, e.g. a galaxy's disk. */
+  dragPlaneNormal?: THREE.Vector3;
 }
 
 export interface HoverInfo {

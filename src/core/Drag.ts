@@ -80,12 +80,10 @@ export class DragController {
     this.cursor.style.top  = `${ev.clientY}px`;
   }
 
-  private worldOnPlane(): THREE.Vector3 {
+  private worldOnPlane(): THREE.Vector3 | null {
     const cam = this.getCurrentCamera();
     this.raycaster.setFromCamera(this.pointerNdc, cam);
-    const p = new THREE.Vector3();
-    this.raycaster.ray.intersectPlane(this.dragPlane, p);
-    return p;
+    return this.raycaster.ray.intersectPlane(this.dragPlane, new THREE.Vector3());
   }
 
   // Threshold for Points-cloud raycasts must scale with camera distance,
@@ -155,12 +153,18 @@ export class DragController {
     const cam = this.getCurrentCamera();
     const camDir = new THREE.Vector3();
     cam.getWorldDirection(camDir);
-    this.dragPlane.setFromNormalAndCoplanarPoint(camDir.clone().negate(), target.worldPos);
+    // A target may ask to move in its own plane (a galaxy's disk). Seen nearly
+    // edge-on that plane meets the pointer ray far away, so fall back to the
+    // screen plane there.
+    const n = camDir.clone().negate(), own = target.dragPlaneNormal;
+    if (own && Math.abs(own.dot(camDir)) > 0.25) n.copy(own);
+    this.dragPlane.setFromNormalAndCoplanarPoint(n, target.worldPos);
     this.lastWorld.copy(target.worldPos);
     this.velSamples = [{ p: this.lastWorld.clone(), t: performance.now() / 1000 }];
     this.cursor.classList.remove('pickup');
     this.cursor.classList.add('dragging');
     this.canvas.classList.add('grabbing');
+    this.onHover(null, 0, 0);          // the info card would cover what is being moved
   }
 
   private clearPending() {
@@ -175,6 +179,7 @@ export class DragController {
     if (this.active) {
       ev.preventDefault();
       const p = this.worldOnPlane();
+      if (!p) return;                    // pointer ray misses the drag plane
       this.active.onDragMove(p);
       this.lastWorld.copy(p);
       this.velSamples.push({ p: p.clone(), t: performance.now() / 1000 });

@@ -90,6 +90,10 @@ const GROUPS: Group[] = [
         what: 'Self-gravitating stellar disk', status: 'method',
         note: 'Particle-mesh gravity among 24,000 stars with warm Toomre-stable initial conditions. Bars and arms that appear are emergent. The disk is razor-thin and the stock is taken at its equilibrium, not evolved.',
       },
+      {
+        what: 'Central black hole in the disk', status: 'method',
+        note: 'The central mass is a body in the same field: the stars pull it and it pulls them back with the same softened force. Drag it and only the hole moves. It then falls back through the disk and its swing dies away through the stars\' own pull (dynamical friction), with no damping added. The small black holes are test bodies in that field. The central mass that acts on the stars is a softened core, lighter than the mass shown on the hole\'s label.',
+      },
     ],
   },
   {
