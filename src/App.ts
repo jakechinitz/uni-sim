@@ -118,6 +118,12 @@ export class App {
       if (!target.id.startsWith('bh-')) pinHoverCard(info, x, y);
       this.applyClickFocus(target.id);
     };
+    // Dragging a black hole carries the galaxy, and with it any star the camera
+    // is pinned to. Following that star would drag the camera along with the
+    // galaxy, so a black-hole drag releases the star pin.
+    this.drag.onDragStart = (target) => {
+      if (target.id.startsWith('bh-')) { this.regimes.unpin('starId'); unpinHoverCard(); }
+    };
     this.drag.onClickBackground = () => {
       unpinHoverCard();
       this.regimes.unpinAll();
@@ -363,7 +369,12 @@ export class App {
     // has explicitly clicked-pinned something. Without a pin, the camera
     // free-orbits world origin like before. With a pin, the camera flies
     // smoothly into the clicked galaxy/star as the user scrolls in.
-    const focusPos = this.regimes.hasPin()
+    // Only a pin made in this view counts: a galaxy clicked in the cosmic web
+    // must not make the galaxy view chase whichever star the camera ray finds.
+    // Nothing is followed while the user is holding an object, or the camera
+    // would move under the pointer and fling the object away.
+    const pinField = slice.regime === 'COSMIC' ? 'galaxyId' : 'starId';
+    const focusPos = this.regimes.isPinned(pinField) && !this.drag?.busy
       ? this.regimes.current.focusedWorldPos(this.regimes.focus)
       : null;
     // Steer the orbit target toward a pinned focus ONLY. With no pin, leave

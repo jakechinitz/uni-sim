@@ -54,6 +54,11 @@ export class DragController {
   onClickTarget: (info: HoverInfo | null, target: DragTarget, x: number, y: number) => void = () => {};
   // Fired when the user clicks empty canvas (no target hit, no drag)
   onClickBackground: () => void = () => {};
+  // Fired once when a press turns into a real drag of a target.
+  onDragStart: (target: DragTarget) => void = () => {};
+
+  /** True while a target is held or about to be picked up. */
+  get busy(): boolean { return !!(this.active || this.pending); }
 
   attachControls(c: CameraControls | null) { this.controls = c; }
 
@@ -161,6 +166,7 @@ export class DragController {
     this.cursor.classList.remove('pickup');
     this.cursor.classList.add('dragging');
     this.canvas.classList.add('grabbing');
+    this.onDragStart(target);
   }
 
   private clearPending() {

@@ -105,6 +105,9 @@ export class RegimeManager {
     this.pinned.clear();
   }
 
+  unpin(field: keyof FocusState) { this.pinned.delete(field); }
+  isPinned(field: keyof FocusState): boolean { return this.pinned.has(field); }
+
   // Any focus field explicitly pinned by the user (vs. camera-ray fallback)?
   // App uses this to decide whether to fly the camera toward the focused
   // thing on zoom-in — free orbit is preserved when nothing's pinned.
