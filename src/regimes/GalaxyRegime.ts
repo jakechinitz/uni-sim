@@ -1237,7 +1237,8 @@ export class GalaxyRegime extends Regime {
     // scale, so this is purely cosmetic.
     const VISUAL_BH_SCALE = 0.35;
     for (const bh of this.bhs) {
-      bh.mesh.scale.setScalar((bh.isCentral ? smbhGrowth : 1) * VISUAL_BH_SCALE);
+      // The central hole is drawn 20 % smaller than the rest so it does not crowd the core.
+      bh.mesh.scale.setScalar((bh.isCentral ? 0.8 * smbhGrowth : 1) * VISUAL_BH_SCALE);
       if (bh.isCentral && this.centralGrab) {
         // About 2 % of the view height in radius, whatever the zoom.
         this.centralGrab.scale.setScalar(0.02 * this.camera.position.distanceTo(bh.mesh.position) / bh.mesh.scale.x);
