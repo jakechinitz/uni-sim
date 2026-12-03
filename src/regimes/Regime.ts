@@ -31,7 +31,8 @@ export interface DragTarget {
   // (kept loose so any Object3D — Sprite, Mesh, Group — works)
   worldPos: THREE.Vector3;
   // Called by Drag with new world position. Regime updates state.
-  onDragMove: (p: THREE.Vector3) => void;
+  /** `lift` is true while the drag is along dragPlaneNormal (see dragLift). */
+  onDragMove: (p: THREE.Vector3, lift?: boolean) => void;
   // Called on release with linear velocity (world units / second).
   onDragEnd: (v: THREE.Vector3) => void;
   // Selectable but not movable: a press never grabs it, so dragging over it
@@ -39,6 +40,8 @@ export interface DragTarget {
   clickOnly?: boolean;
   /** Drag in this plane (through worldPos) instead of the screen plane, e.g. a galaxy's disk. */
   dragPlaneNormal?: THREE.Vector3;
+  /** Holding Shift drags it along dragPlaneNormal (out of its plane) instead. */
+  dragLift?: boolean;
 }
 
 export interface HoverInfo {

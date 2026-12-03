@@ -92,7 +92,7 @@ const GROUPS: Group[] = [
       },
       {
         what: 'Central black hole in the disk', status: 'method',
-        note: 'The central mass is a body in the same field: the stars pull it and it pulls them back with the same softened force. Drag it and only the hole moves. It then falls back through the disk and its swing dies away through the stars\' own pull (dynamical friction), with no damping added. The small black holes are test bodies in that field. The central mass that acts on the stars is a softened core, lighter than the mass shown on the hole\'s label.',
+        note: 'The central mass is a body in the same field: the stars pull it and it pulls them back with the same softened force. Drag it and only the hole moves. It then falls back through the disk and its swing dies away through the stars\' own pull (dynamical friction), with no damping added. Shift-drag lifts it out of the plane, where the director is the 3D radial direction from the disk centre. The stars are confined to their plane, so the up-and-down swing fades more slowly than a real disk would damp it. The small black holes are test bodies in that field. The central mass that acts on the stars is a softened core, lighter than the mass shown on the hole\'s label.',
       },
     ],
   },

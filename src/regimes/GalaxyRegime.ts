@@ -138,8 +138,9 @@ export class GalaxyRegime extends Regime {
   // hole, so the hole can be moved through the disk.
   private sgCx = 0; private sgCy = 0; private sgCz = 0;
   // The central black hole as a body in the disk's field (in-plane).
-  private sgBhVx = 0; private sgBhVz = 0;
-  private sgBhAx = 0; private sgBhAz = 0;
+  private sgBhVx = 0; private sgBhVy = 0; private sgBhVz = 0;
+  private sgBhAx = 0; private sgBhAy = 0; private sgBhAz = 0;
+  private sgBhH = 0;                    // its height above the disk plane at the last force solve
   private centralHeld = false;          // true while the user is dragging it
   private sgBx = 0; private sgBz = 0;   // where the central mass was at the last force solve
   private sgKhatRe: Float64Array | null = null;
@@ -827,7 +828,7 @@ export class GalaxyRegime extends Regime {
   private sgNewton(x: number, z: number, cx: number, cz: number, bx = cx, bz = cz): [number, number] {
     const X = x - cx, Z = z - cz, BX = x - bx, BZ = z - bz;
     let [gx, gz] = this.sgSample(x, z, cx, cz);
-    const r2 = BX * BX + BZ * BZ + SG_BH_SOFT2, inv = 1 / Math.sqrt(r2), inv3 = inv * inv * inv, fb = G_SIM * this.sgBhMass * inv3;
+    const r2 = BX * BX + BZ * BZ + this.sgBhH * this.sgBhH + SG_BH_SOFT2, inv = 1 / Math.sqrt(r2), inv3 = inv * inv * inv, fb = G_SIM * this.sgBhMass * inv3;
     gx += -fb * BX; gz += -fb * BZ;
     const r = Math.sqrt(X * X + Z * Z) + 1e-6, span = this.sgSpan(), w0 = 0.78 * span;
     if (r > w0) {
@@ -848,12 +849,15 @@ export class GalaxyRegime extends Regime {
   // sgNewton() + sgExcess(), which the initial conditions use.
   //
   // (cx, cz) is the disk centre; (bx, bz) is the central mass, which need not
-  // sit there. The same pass sums the stars' pull back on that mass (Newton's
-  // third law, same softening), so the pair conserves momentum.
-  private sgComputeAccel(cx: number, cz: number, bx = cx, bz = cz) {
+  // sit there, at height bh above the disk plane. The same pass sums the
+  // stars' pull back on that mass (Newton's third law, same softening), so
+  // the pair conserves in-plane momentum. The stars stay in their plane: only
+  // the in-plane part of the hole's pull moves them.
+  private sgComputeAccel(cx: number, cz: number, bx = cx, bz = cz, bh = 0) {
     this.sgField(cx, cz);
-    this.sgBx = bx; this.sgBz = bz;
-    let sumX = 0, sumZ = 0;
+    this.sgBx = bx; this.sgBz = bz; this.sgBhH = bh;
+    const soft2 = SG_BH_SOFT2 + bh * bh;
+    let sumX = 0, sumZ = 0, sumQ = 0;
     const stars = this.stars, N = SG_GN, span = this.sgSpan(), inv = 1 / this.sgCell();
     const ox = cx - span, oz = cz - span, Fx = this.sgFx, Fz = this.sgFz;
     const w0 = 0.78 * span, a0 = this.a0Eff, GMbh = G_SIM * this.sgBhMass, Rd = this.sgRd, Md = this.sgDiskMass;
@@ -870,9 +874,9 @@ export class GalaxyRegime extends Regime {
       let gx = (Fx[ja + ia] * (1 - tx) + Fx[ja + ib] * tx) * (1 - tz) + (Fx[jb + ia] * (1 - tx) + Fx[jb + ib] * tx) * tz;
       let gz = (Fz[ja + ia] * (1 - tx) + Fz[ja + ib] * tx) * (1 - tz) + (Fz[jb + ia] * (1 - tx) + Fz[jb + ib] * tx) * tz;
       // softened central mass
-      const q = 1 / Math.sqrt(BX * BX + BZ * BZ + SG_BH_SOFT2), q3 = q * q * q, fb = GMbh * q3;
+      const q = 1 / Math.sqrt(BX * BX + BZ * BZ + soft2), q3 = q * q * q, fb = GMbh * q3;
       gx -= fb * BX; gz -= fb * BZ;
-      sumX += q3 * BX; sumZ += q3 * BZ;
+      sumX += q3 * BX; sumZ += q3 * BZ; sumQ += q3;
       const r = Math.sqrt(X * X + Z * Z) + 1e-6;
       if (r > w0) {                       // blend to the analytic enclosed-mass pull near the grid edge
         const x1 = r / Rd, gFar = G_SIM * (this.sgBhMass + Md * (1 - (1 + x1) * Math.exp(-x1))) / (r * r);
@@ -887,16 +891,17 @@ export class GalaxyRegime extends Regime {
       ax[i] = gx + k * X; az[i] = gz + k * Z;
     }
     // Acceleration of the central mass: the stars' summed pull, plus the same
-    // radial response a star at that place would feel.
+    // response a star at that place would feel. Above the plane the director
+    // is still radial from the disk centre, now in three dimensions.
     const mStar = G_SIM * Md / N_STARS;
-    let bax = mStar * sumX, baz = mStar * sumZ;
-    const RX = bx - cx, RZ = bz - cz, rb = Math.sqrt(RX * RX + RZ * RZ);
+    let bax = mStar * sumX, bay = -mStar * bh * sumQ, baz = mStar * sumZ;
+    const RX = bx - cx, RZ = bz - cz, rb = Math.sqrt(RX * RX + bh * bh + RZ * RZ);
     if (rb > 1e-6) {
-      const gR = (bax * RX + baz * RZ) / rb;
+      const gR = (bax * RX + bay * bh + baz * RZ) / rb;
       const k = (nuRAR((gR < 0 ? -gR : gR) / a0) - 1) * gR / rb;
-      bax += k * RX; baz += k * RZ;
+      bax += k * RX; bay += k * bh; baz += k * RZ;
     }
-    this.sgBhAx = bax; this.sgBhAz = baz;
+    this.sgBhAx = bax; this.sgBhAy = bay; this.sgBhAz = baz;
   }
 
   // Field felt by a test body in the disk plane (the small black holes):
@@ -1001,7 +1006,7 @@ export class GalaxyRegime extends Regime {
       b.vel[0] = -sgn * Z / r * v; b.vel[1] = 0; b.vel[2] = sgn * X / r * v;
     }
     this.sgCx = cx; this.sgCy = cy; this.sgCz = cz;
-    this.sgBhVx = 0; this.sgBhVz = 0;
+    this.sgBhVx = 0; this.sgBhVy = 0; this.sgBhVz = 0;
     this.sgAx.fill(0); this.sgAz.fill(0);
     this.sgComputeAccel(cx, cz);
     let re = 0, n = 0; for (const s of this.stars) { const X = s.body.pos[0] - cx, Z = s.body.pos[2] - cz; re += X * X + Z * Z; n++; }
@@ -1051,7 +1056,7 @@ export class GalaxyRegime extends Regime {
     const stars = this.stars, cy = this.sgCy;
     const hole = central?.body;
     const free = !!hole && !this.centralHeld;
-    if (!free) { this.sgBhVx = 0; this.sgBhVz = 0; }
+    if (!free) { this.sgBhVx = 0; this.sgBhVy = 0; this.sgBhVz = 0; }
     const dt = Math.min(Math.abs(visDt), SG_DT_MAX);
     if (dt > 1e-6) {
       for (let i = 0; i < stars.length; i++) {
@@ -1061,16 +1066,16 @@ export class GalaxyRegime extends Regime {
         s.body.pos[1] = cy + s.yOff;
       }
       if (free) {
-        this.sgBhVx += 0.5 * dt * this.sgBhAx; this.sgBhVz += 0.5 * dt * this.sgBhAz;
-        hole!.pos[0] += dt * this.sgBhVx; hole!.pos[2] += dt * this.sgBhVz;
+        this.sgBhVx += 0.5 * dt * this.sgBhAx; this.sgBhVy += 0.5 * dt * this.sgBhAy; this.sgBhVz += 0.5 * dt * this.sgBhAz;
+        hole!.pos[0] += dt * this.sgBhVx; hole!.pos[1] += dt * this.sgBhVy; hole!.pos[2] += dt * this.sgBhVz;
       }
       this.sgRecentre();
-      this.sgComputeAccel(this.sgCx, this.sgCz, hole ? hole.pos[0] : this.sgCx, hole ? hole.pos[2] : this.sgCz);
+      this.sgComputeAccel(this.sgCx, this.sgCz, hole ? hole.pos[0] : this.sgCx, hole ? hole.pos[2] : this.sgCz, hole ? hole.pos[1] - cy : 0);
       for (let i = 0; i < stars.length; i++) {
         const s = stars[i]; if (s.state === 'absorbed') continue;
         s.body.vel[0] += 0.5 * dt * this.sgAx[i]; s.body.vel[2] += 0.5 * dt * this.sgAz[i];
       }
-      if (free) { this.sgBhVx += 0.5 * dt * this.sgBhAx; this.sgBhVz += 0.5 * dt * this.sgBhAz; }
+      if (free) { this.sgBhVx += 0.5 * dt * this.sgBhAx; this.sgBhVy += 0.5 * dt * this.sgBhAy; this.sgBhVz += 0.5 * dt * this.sgBhAz; }
       // Stay in the frame of the galaxy's own centre of mass. The response
       // and the grid-edge blend are not exactly momentum-conserving, and the
       // leftover would let the whole galaxy creep out of view over minutes.
@@ -1095,7 +1100,6 @@ export class GalaxyRegime extends Regime {
         b.pos[0] += dt * b.vel[0]; b.pos[2] += dt * b.vel[2];
       }
     }
-    if (hole) hole.pos[1] = cy;
     const cx = this.sgCx, cz = this.sgCz;
     // health metrics (trig per star — refreshed a few times a second, not every frame)
     if ((this.sgStatTick++ % 20) !== 0) return;
@@ -1539,19 +1543,25 @@ export class GalaxyRegime extends Regime {
         object: bh.mesh,
         worldPos: new THREE.Vector3().copy(bh.mesh.position),
         dragPlaneNormal: up,
-        onDragMove: (p) => {
-          // Only the hole moves, in the disk plane and within the force grid.
-          // The stars are not carried: they feel its pull from wherever it is.
-          let X = p.x - this.sgCx, Z = p.z - this.sgCz;
-          const r = Math.hypot(X, Z), rMax = 1.3 * R_GAL;
-          if (r > rMax) { X *= rMax / r; Z *= rMax / r; }
-          bh.body.pos[0] = this.sgCx + X; bh.body.pos[1] = this.sgCy; bh.body.pos[2] = this.sgCz + Z;
+        dragLift: true,
+        onDragMove: (p, lift) => {
+          // Only the hole moves. The stars are not carried: they feel its pull
+          // from wherever it is. A plain drag slides it at its current height,
+          // within the force grid; with Shift it goes straight up or down.
+          if (lift) {
+            bh.body.pos[1] = this.sgCy + Math.max(-R_GAL, Math.min(R_GAL, p.y - this.sgCy));
+          } else {
+            let X = p.x - this.sgCx, Z = p.z - this.sgCz;
+            const r = Math.hypot(X, Z), rMax = 1.3 * R_GAL;
+            if (r > rMax) { X *= rMax / r; Z *= rMax / r; }
+            bh.body.pos[0] = this.sgCx + X; bh.body.pos[2] = this.sgCz + Z;
+          }
           this.centralHeld = true;
         },
         onDragEnd: () => {
           // Let go at rest. From here gravity alone moves it.
           this.centralHeld = false;
-          this.sgBhVx = 0; this.sgBhVz = 0;
+          this.sgBhVx = 0; this.sgBhVy = 0; this.sgBhVz = 0;
           this.telegrapher.emit(bh.mesh.position.clone(), R_GAL * 1.6, 0.8);
         }
       };
@@ -1633,7 +1643,7 @@ export class GalaxyRegime extends Regime {
         { k: 't_evap', v: `~${(h.t_evap / 3.156e16 / 1e9).toExponential(1)} Gyr` },
       ],
       note: bh.isCentral
-        ? 'q(r) = 1 − 2GM/c²r → q = 0 at horizon. S_BH = A/4 from ln 2 per face. Scrambling floor t_scr ≳ βℏ/(2π)·ln(S/k_B) — Vikram, Shou, Galitski PRL 2026. Drag it and only the hole moves: the stars feel its pull from the new place, and it falls back through them at the rate gravity sets.'
+        ? 'q(r) = 1 − 2GM/c²r → q = 0 at horizon. S_BH = A/4 from ln 2 per face. Scrambling floor t_scr ≳ βℏ/(2π)·ln(S/k_B) — Vikram, Shou, Galitski PRL 2026. Drag it and only the hole moves: the stars feel its pull from the new place, and it falls back through them at the rate gravity sets. Hold Shift while dragging to lift it above or below the disk.'
         : 'Collapsed massive star. Same N² = q as the SMBH; T_H ∝ 1/M runs hotter, so t_scr ∝ M·ln M is much shorter.'
     };
   }
