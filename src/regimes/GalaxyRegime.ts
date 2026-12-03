@@ -989,10 +989,16 @@ export class GalaxyRegime extends Regime {
     const stars = this.stars;
     // Follow the SMBH: if it was dragged, translate the whole self-gravitating
     // disk by the same delta so the galaxy moves with it, then keeps evolving.
-    const dcx = cx - this.sgPrevCx, dcz = cz - this.sgPrevCz;
+    const dcx = cx - this.sgPrevCx, dcy = cy - this.sgPrevCy, dcz = cz - this.sgPrevCz;
     this.sgPrevCx = cx; this.sgPrevCy = cy; this.sgPrevCz = cz;
-    if (dcx !== 0 || dcz !== 0) {
+    if (dcx !== 0 || dcy !== 0 || dcz !== 0) {
       for (const s of stars) { if (s.state === 'absorbed') continue; s.body.pos[0] += dcx; s.body.pos[2] += dcz; }
+      // The smaller black holes belong to the disk too and move with it. One
+      // the user is holding stays under the pointer.
+      for (const bh of this.bhs) {
+        if (bh.isCentral || bh.body.fixed) continue;
+        bh.body.pos[0] += dcx; bh.body.pos[1] += dcy; bh.body.pos[2] += dcz;
+      }
     }
     const dt = Math.min(Math.abs(visDt), SG_DT_MAX);
     if (dt > 1e-6) {
