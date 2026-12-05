@@ -160,6 +160,7 @@ export class GalaxyRegime extends Regime {
   private brCum = new Float64Array(SG_STOCK_BINS + 1);
   private holeHeld = false;             // the user is dragging the central hole (and the stock with it)
   private stShow = 0;                   // 0..1, how visible the stock is right now
+  private stShowUntil = 0;              // wall time until which it stays shown after a drag
   private stPoints!: THREE.Points;
   private sgKhatRe: Float64Array | null = null;
   private sgKhatIm: Float64Array | null = null;
@@ -418,7 +419,9 @@ export class GalaxyRegime extends Regime {
     const stGeom = new THREE.BufferGeometry();
     stGeom.setAttribute('position', new THREE.BufferAttribute(this.stP, 3).setUsage(THREE.DynamicDrawUsage));
     this.stPoints = new THREE.Points(stGeom, new THREE.PointsMaterial({
-      color: 0x58d6ff, size: 0.6, sizeAttenuation: true, transparent: true, opacity: 0,
+      // Fixed small size on screen: with perspective scaling the nearest
+      // points balloon into blobs when the camera is inside the stock.
+      color: 0x58d6ff, size: 3, sizeAttenuation: false, transparent: true, opacity: 0,
       depthWrite: false, blending: THREE.AdditiveBlending,
       map: radialGlow(32, '#ffffff', '#9fe6ff', 'rgba(0,0,0,0)'),   // round, soft points
     }));
@@ -1596,16 +1599,17 @@ export class GalaxyRegime extends Regime {
     else         this.entGroup.position.set(0, 0, 0);
     this.entGroup.rotation.y = this.wallTime * 0.04;
     this.entGroup.visible = ctx.entanglementOn;
-    // Stock points: on with the toggle, and while (and shortly after) the
-    // stock is displaced, so what is being moved can be seen.
+    // Stock points: on with the toggle, and while the stock is being dragged
+    // plus a few seconds after, so what is being moved can be seen. They then
+    // fade out: the stock fills a volume several times the disk's.
     {
-      const off = Math.hypot(this.sgSx - this.sgCx, this.sgSy - this.sgCy, this.sgSz - this.sgCz);
-      const want = ctx.entanglementOn || this.holeHeld || off > 1.0 ? 1 : 0;
-      this.stShow += (want - this.stShow) * Math.min(1, ctx.dtWall * 2.5);
+      if (this.holeHeld) this.stShowUntil = this.wallTime + 6;
+      const want = ctx.entanglementOn || this.wallTime < this.stShowUntil ? 1 : 0;
+      this.stShow += (want - this.stShow) * Math.min(1, ctx.dtWall * (want ? 4 : 0.8));
       const vis = this.sgActive && this.stShow > 0.01;
       this.stPoints.visible = vis;
       if (vis) {
-        (this.stPoints.material as THREE.PointsMaterial).opacity = 0.7 * this.stShow;
+        (this.stPoints.material as THREE.PointsMaterial).opacity = 0.55 * this.stShow;
         (this.stPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
       }
     }
