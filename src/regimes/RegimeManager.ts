@@ -121,6 +121,12 @@ export class RegimeManager {
       const pub = this.current.publishFocus();
       this.applyFocus(pub);
     }
+    // Zooming out to the cosmic web keeps the galaxy you were in selected.
+    // Otherwise the camera-ray fallback picks whichever galaxy the cosmic
+    // camera happens to face, and zooming back in lands in a different galaxy:
+    // everything done to the first one (a moved black hole, its evolved disk)
+    // looks like it was reset. Clicking another galaxy, or empty space, lets go.
+    if (switching && slice.regime === 'COSMIC' && this.focus.galaxyId) this.pinned.add('galaxyId');
     const fctx = focusContextFor(slice.regime, this.focus);
     if (switching || fctx !== this.currentFocusCtx) {
       this.rebuild(slice.regime);
