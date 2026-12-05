@@ -1265,8 +1265,8 @@ export class GalaxyRegime extends Regime {
   }
 
   // One leapfrog (KDK) step in three dimensions + health metrics. Stars, stock
-  // and black holes all move by gravity alone. Nothing is repositioned by hand
-  // here; a drag of the central hole displaces the stock (see pick()).
+  // and small black holes move by gravity alone. The central black hole is
+  // kept at the stock's centre. A drag of it displaces the stock (see pick()).
   private sgUpdate(visDt: number, central: BHView | undefined) {
     const stars = this.stars, ax = this.sgAx, ay = this.sgAy, az = this.sgAz;
     const P = this.stP, V = this.stV, A = this.stA, NS = SG_STOCK_N * 3;
@@ -1281,10 +1281,28 @@ export class GalaxyRegime extends Regime {
         p[0] += dt * v[0]; p[1] += dt * v[1]; p[2] += dt * v[2];
       }
       for (let q = 0; q < NS; q++) { V[q] += h * A[q]; P[q] += dt * V[q]; }
-      // The central mass sits on the hole, or at the stars' centre if there is none.
       this.sgTables();
-      if (hole) { this.sgBx = hole.pos[0]; this.sgBy = hole.pos[1]; this.sgBz = hole.pos[2]; }
-      else { this.sgBx = this.sgCx; this.sgBy = this.sgCy; this.sgBz = this.sgCz; }
+      // The central black hole marks the centre of the galaxy's stock, which
+      // holds most of the mass: that is where a heavy body ends up, and it
+      // keeps the hole a handle on the stock at all times. While the user
+      // holds it, the hand holds the stock's centre there too.
+      if (hole) {
+        if (this.holeHeld) {
+          const dx = hole.pos[0] - this.sgSx, dy = hole.pos[1] - this.sgSy, dz = hole.pos[2] - this.sgSz;
+          let ux = 0, uy = 0, uz = 0;
+          for (let q = 0; q < NS; q += 3) { P[q] += dx; P[q + 1] += dy; P[q + 2] += dz; ux += V[q]; uy += V[q + 1]; uz += V[q + 2]; }
+          ux /= SG_STOCK_N; uy /= SG_STOCK_N; uz /= SG_STOCK_N;
+          for (let q = 0; q < NS; q += 3) { V[q] -= ux; V[q + 1] -= uy; V[q + 2] -= uz; }
+          this.sgSx = hole.pos[0]; this.sgSy = hole.pos[1]; this.sgSz = hole.pos[2];
+        } else {
+          hole.pos[0] = this.sgSx; hole.pos[1] = this.sgSy; hole.pos[2] = this.sgSz;
+        }
+        hole.vel[0] = 0; hole.vel[1] = 0; hole.vel[2] = 0;
+        this.sgBx = hole.pos[0]; this.sgBy = hole.pos[1]; this.sgBz = hole.pos[2];
+      } else {
+        // no central hole: the softened central mass sits at the stars' centre
+        this.sgBx = this.sgCx; this.sgBy = this.sgCy; this.sgBz = this.sgCz;
+      }
       this.sgComputeAccel(this.sgBx, this.sgBz, this.sgBy);
       this.sgStockAccel();
       for (let i = 0; i < stars.length; i++) {
@@ -1293,19 +1311,19 @@ export class GalaxyRegime extends Regime {
         v[0] += h * ax[i]; v[1] += h * ay[i]; v[2] += h * az[i];
       }
       for (let q = 0; q < NS; q++) V[q] += h * A[q];
-      // Black holes: test bodies in the same field (kick, then drift). The
-      // central one does not feel its own softened mass, and stays put while held.
+      // Small black holes: test bodies in the same field (kick, then drift).
       for (const bh of this.bhs) {
         const b = bh.body;
-        if (bh.isCentral ? this.holeHeld : b.fixed) continue;
-        const [gx, gy, gz] = this.sgTestAccel(b.pos[0], b.pos[1], b.pos[2], !bh.isCentral);
+        if (bh.isCentral || b.fixed) continue;
+        const [gx, gy, gz] = this.sgTestAccel(b.pos[0], b.pos[1], b.pos[2]);
         b.vel[0] += dt * gx; b.vel[1] += dt * gy; b.vel[2] += dt * gz;
         b.pos[0] += dt * b.vel[0]; b.pos[1] += dt * b.vel[1]; b.pos[2] += dt * b.vel[2];
       }
       // Stay in the frame of the whole galaxy's centre of mass. The monopole
       // tables and the mesh-edge blend are not exactly momentum-conserving, and
-      // the leftover would let the galaxy creep out of view over minutes.
-      {
+      // the leftover would let the galaxy creep out of view over minutes. Not
+      // while the stock is held: the hand is then an outside force.
+      if (!this.holeHeld) {
         const ms = this.sgDiskMass / N_STARS, mr = this.stMass;
         let px = 0, py = 0, pz = 0, n = 0;
         for (const s of stars) { if (s.state === 'absorbed') continue; px += s.body.vel[0]; py += s.body.vel[1]; pz += s.body.vel[2]; n++; }
@@ -1316,7 +1334,7 @@ export class GalaxyRegime extends Regime {
           const ux = (px * ms + qx * mr) / m, uy = (py * ms + qy * mr) / m, uz = (pz * ms + qz * mr) / m;
           for (const s of stars) { if (s.state === 'absorbed') continue; s.body.vel[0] -= ux; s.body.vel[1] -= uy; s.body.vel[2] -= uz; }
           for (let q = 0; q < NS; q += 3) { V[q] -= ux; V[q + 1] -= uy; V[q + 2] -= uz; }
-          for (const bh of this.bhs) { if (bh.isCentral ? this.holeHeld : bh.body.fixed) continue; bh.body.vel[0] -= ux; bh.body.vel[1] -= uy; bh.body.vel[2] -= uz; }
+          for (const bh of this.bhs) { if (bh.isCentral || bh.body.fixed) continue; bh.body.vel[0] -= ux; bh.body.vel[1] -= uy; bh.body.vel[2] -= uz; }
         }
       }
     }
@@ -1779,8 +1797,8 @@ export class GalaxyRegime extends Regime {
         onDragMove: (p, lift) => {
           // The hand moves the hole and carries the galaxy's stock with it, by
           // the same displacement. The stars are not carried. This grab is the
-          // only thing done by hand: once released, stars, stock and hole all
-          // move by gravity alone. A plain drag slides at the current height,
+          // only thing done by hand: once released, stars and stock move by
+          // gravity alone, and the hole stays at the stock's centre. A plain drag slides at the current height,
           // kept within reach of the force grid; with Shift it goes straight
           // up or down.
           const b = bh.body, ox = b.pos[0], oy = b.pos[1], oz = b.pos[2];
@@ -1881,7 +1899,7 @@ export class GalaxyRegime extends Regime {
         { k: 't_evap', v: `~${(h.t_evap / 3.156e16 / 1e9).toExponential(1)} Gyr` },
       ],
       note: bh.isCentral
-        ? 'q(r) = 1 − 2GM/c²r → q = 0 at horizon. S_BH = A/4 from ln 2 per face. Scrambling floor t_scr ≳ βℏ/(2π)·ln(S/k_B) — Vikram, Shou, Galitski PRL 2026. Drag it to pull the galaxy\'s stock away from its stars, then let go: stars, stock and hole all move by gravity alone until they settle. Hold Shift while dragging to lift it above or below the disk.'
+        ? 'q(r) = 1 − 2GM/c²r → q = 0 at horizon. S_BH = A/4 from ln 2 per face. Scrambling floor t_scr ≳ βℏ/(2π)·ln(S/k_B) — Vikram, Shou, Galitski PRL 2026. It sits at the centre of the galaxy\'s stock, which holds most of the mass. Drag it to pull the stock away from the stars, then let go: stars and stock move by gravity alone until they settle. Hold Shift while dragging to lift it above or below the disk.'
         : 'Collapsed massive star. Same N² = q as the SMBH; T_H ∝ 1/M runs hotter, so t_scr ∝ M·ln M is much shorter.'
     };
   }

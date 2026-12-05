@@ -107,9 +107,9 @@ decorative, or open issue. In short:
   `g_obs = g_bar/(1 − e^{−√(g_bar/a₀)})`, with `a₀(z) = ε c H(z)` at the epoch
   of seeding. The stock's pull is the response, so no formula-based extra
   pull is added. Each component pulls on the other through the enclosed mass
-  about its centre, as in the paper's spherical runs. Dragging the central
-  black hole pulls the stock away from the stars by hand; after release
-  everything moves by gravity alone. The paper's contact selection, which
+  about its centre, as in the paper's spherical runs. The central black hole is kept
+  at the stock's centre. Dragging it pulls the stock away from the stars by
+  hand; after release stars and stock move by gravity alone. The paper's contact selection, which
   steers the stock back onto the law, is not simulated.
 - **Planetary systems** are Newtonian by the paper's carrier rule: a star
   inside a galaxy has no response halo of its own. Orbits run at the

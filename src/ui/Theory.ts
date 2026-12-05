@@ -107,7 +107,7 @@ const GROUPS: Group[] = [
       },
       {
         what: 'Pulling the stock away', status: 'decor',
-        note: 'Dragging the central black hole carries the stock with it and leaves the stars behind. That grab is the only thing done by hand, and it is not something a black hole could do. After release nothing is held: stars, stock and hole move by gravity alone. The stars fall toward the stock, the two swing through each other, and the swing dies away as their orbits mix.',
+        note: 'The central black hole is drawn at the centre of the stock, which holds most of the galaxy\'s mass. That is where a heavy body settles, and it makes the hole a handle on the stock. Dragging it carries the stock and leaves the stars behind. That grab is the only thing done by hand, and it is not something a black hole could do. After release nothing is held: stars and stock move by gravity alone. The stars fall toward the stock, the two swing through each other, and the swing dies away as their orbits mix.',
       },
       {
         what: 'Not yet in the simulation', status: 'open',
