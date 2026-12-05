@@ -84,20 +84,34 @@ const GROUPS: Group[] = [
       {
         what: 'Disk rule', status: 'given',
         eq: 'J_⊥ = n_B(x̃)(ê·∇Φ_b) ê ,  ∇²φ_⊥ = ∇·J_⊥ ,  ê ≈ radial',
-        note: 'The paper\'s direction-stiffness completion for resolved disks. Here the director is the radial unit vector and the in-plane excess is J_⊥ itself: exact for an axisymmetric disk, within about 0.01 dex of the full solve on real rotation curves. The field equations are proved in part.',
+        note: 'The paper\'s direction-stiffness completion for resolved disks: the response acts along a stiff, near-radial director. Here the response is carried by the live stock below, whose pull points at the stock\'s centre, so it is radial as the rule requires. The field equations are proved in part.',
+      },
+      {
+        what: 'Retained stock carries the response', status: 'given',
+        eq: '∂_t ρ_R + ∇·(ρ_R v_R) = 0 ,  ρ_R ≥ 0 ,  M_R(<r) = n* M_b ,  n* = 1/(e^x − 1)',
+        note: 'Appendix O.3. Each galaxy carries a positive, conserved stock that moves as collisionless matter in the common potential, with its own gravity. Its equilibrium is the response law, so the stock\'s pull IS the response and nothing is added on top of it. The selection of that equilibrium rests on the appendix\'s premises.',
+        lean: 'ContactSelection (relative-entropy positivity, constrained minimiser, pair-impulse conservation)',
       },
       {
         what: 'Self-gravitating stellar disk', status: 'method',
-        note: 'Particle-mesh gravity among 24,000 stars with warm Toomre-stable initial conditions. Bars and arms that appear are emergent. The disk is razor-thin and the stock is taken at its equilibrium, not evolved.',
+        note: 'Particle-mesh gravity among 24,000 stars with warm Toomre-stable initial conditions. Bars and arms that appear are emergent. In-plane gravity is solved on a flat mesh.',
       },
       {
         what: 'Vertical motion of the disk', status: 'method',
         eq: 'a_y = −2πGΣ tanh(y/z₀)  (isothermal sheet)',
-        note: 'Stars move up and down under the sheet\'s own Newtonian pull, with heights drawn from ρ ∝ sech²(y/z₀) and σ_y² = πGΣz₀. In-plane gravity is still solved on a flat mesh.',
+        note: 'Stars move up and down under the sheet\'s own Newtonian pull, with heights drawn from ρ ∝ sech²(y/z₀) and σ_y² = πGΣz₀, plus the vertical pull of the stock.',
       },
       {
-        what: 'Moving the central black hole', status: 'decor',
-        note: 'An interaction device, not a claim. A real central black hole is far too light to move a galaxy. Here the carrier\'s response, the extra pull the paper assigns to the galaxy as a whole, is anchored on the hole together with a softened central mass. The stars\' own gravity stays with the stars. Move the hole and the anchor follows it smoothly; the disk, held together by its own gravity, travels to it and settles. With the hole at the centre the solve is the ordinary one.',
+        what: 'Stock as live particles', status: 'method',
+        note: '12,000 equal particles in three dimensions, seeded on the response law around the disk with velocities from the Jeans equation, and followed out to 2.5 disk radii (by the shell theorem the stock beyond does not pull on the inside). As in the paper\'s own spherical runs, each component pulls on the other, and the stock on itself, through the enclosed mass about its centre. The stock is drawn as faint cyan points; it emits no light.',
+      },
+      {
+        what: 'Pulling the stock away', status: 'decor',
+        note: 'Dragging the central black hole carries the stock with it and leaves the stars behind. That grab is the only thing done by hand, and it is not something a black hole could do. After release nothing is held: stars, stock and hole move by gravity alone. The stars fall toward the stock, the two swing through each other, and the swing dies away as their orbits mix.',
+      },
+      {
+        what: 'Not yet in the simulation', status: 'open',
+        note: 'The paper\'s contact selection, which steers the stock back onto the response law within about one orbital period, is not simulated. The stock is on the law when the galaxy is seeded and evolves by gravity alone after that, so after a disturbance it settles near the law, not on it. It also does not follow the slow change of a₀ between seedings. The paper lists live baryons with live stock as work still to be supplied; this is a first, simplified attempt.',
       },
     ],
   },

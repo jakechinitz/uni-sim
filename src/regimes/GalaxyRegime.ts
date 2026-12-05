@@ -36,7 +36,6 @@ const SG_BH_MASS = 80;        // light central mass (bar-favoring; SG-only)
 const SG_RD = 5.0;            // exponential disk scale length
 const SG_EPS_CELLS = 0.3;     // softening, in grid cells
 const SG_DT_MAX = 0.12;       // max integration step (Verlet stability)
-const SG_ANCHOR_RATE = 0.02;  // how fast the carrier's anchor follows the hole (1/time); see sgUpdate
 const SG_Z0 = 0.25;           // vertical scale height of the stellar sheet (sech² profile)
 const SG_BH_SOFT2 = 9.0;      // central-mass softening² (spreads the core, no spike)
 const SG_Q = 0.9;             // baked Toomre-Q (best from tuning: strong bar, low drift)
@@ -51,6 +50,13 @@ const G_SIM   = 0.0008;
 // (prototype r_max 29 → 133 over 3000 steps). At 0.012 (ν ≈ 2.3 at the
 // edge) ejecta stay bounded at ~2 R_GAL and come back (r_max 29–41).
 const A0_SIM  = 0.012;
+
+// Retained stock (paper App. O.3), carried as live particles.
+const SG_STOCK_N = 12000;            // stock particles
+const SG_STOCK_RT = 2.5 * R_GAL;     // the stock is followed out to this radius
+const SG_STOCK_RMAX = 4 * R_GAL;     // extent of the enclosed-mass tables
+const SG_STOCK_BINS = 256;           // radial bins of those tables
+const SG_STOCK_SOFT2 = 0.1;          // softening² of a monopole pull, about one bin width²
 
 interface BHView {
   mesh: BlackHole;
@@ -139,16 +145,22 @@ export class GalaxyRegime extends Regime {
   // Where the stars are: their centre of mass (in-plane) and mean height. The
   // mass is deposited on the force grid about this point.
   private sgCx = 0; private sgCy = 0; private sgCz = 0;
-  // The anchor of the carrier. The stars' own Newtonian gravity acts where the
-  // stars are. The carrier's response, the extra pull the paper assigns to the
-  // galaxy as a whole, is applied as if the galaxy were centred here, and the
-  // central mass sits here. With the anchor at the stars' centre this is the
-  // ordinary solve. The anchor follows the central black hole (sgUpdate), so
-  // when the hole is moved the response comes from a new place and the disk,
-  // held together by its own gravity, travels to it and settles.
-  // Tying the carrier to the hole is an interaction device (see Theory panel).
+  // Where the softened central mass sits: on the central black hole, or at
+  // the stars' centre if the galaxy has none.
   private sgBx = 0; private sgBy = 0; private sgBz = 0;
-  private sgBvx = 0; private sgBvy = 0; private sgBvz = 0;   // its velocity
+  // Retained stock: positions, velocities, accelerations (xyz per particle),
+  // the mass of one particle, the stock's centre, and the enclosed-mass tables
+  // of the stock (about its centre) and of the stars (about theirs).
+  private stP = new Float32Array(SG_STOCK_N * 3);
+  private stV = new Float32Array(SG_STOCK_N * 3);
+  private stA = new Float32Array(SG_STOCK_N * 3);
+  private stMass = 0;
+  private sgSx = 0; private sgSy = 0; private sgSz = 0;
+  private stCum = new Float64Array(SG_STOCK_BINS + 1);
+  private brCum = new Float64Array(SG_STOCK_BINS + 1);
+  private holeHeld = false;             // the user is dragging the central hole (and the stock with it)
+  private stShow = 0;                   // 0..1, how visible the stock is right now
+  private stPoints!: THREE.Points;
   private sgKhatRe: Float64Array | null = null;
   private sgKhatIm: Float64Array | null = null;
   private sgFft = new FFT2D(SG_PAD);
@@ -399,6 +411,21 @@ export class GalaxyRegime extends Regime {
     this.sgGlowMesh.visible = false;
     (this.sgGlowMesh as any).raycast = () => {};   // never intercepts picks
     this.scene.add(this.sgGlowMesh);
+
+    // The retained stock, drawn as faint cyan points. It has no light of its
+    // own: this is a visualisation of where the stock's mass is. Shown with
+    // the stock toggle, and whenever the stock is being moved.
+    const stGeom = new THREE.BufferGeometry();
+    stGeom.setAttribute('position', new THREE.BufferAttribute(this.stP, 3).setUsage(THREE.DynamicDrawUsage));
+    this.stPoints = new THREE.Points(stGeom, new THREE.PointsMaterial({
+      color: 0x58d6ff, size: 0.6, sizeAttenuation: true, transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+      map: radialGlow(32, '#ffffff', '#9fe6ff', 'rgba(0,0,0,0)'),   // round, soft points
+    }));
+    this.stPoints.frustumCulled = false;
+    this.stPoints.visible = false;
+    (this.stPoints as any).raycast = () => {};   // never intercepts picks
+    this.scene.add(this.stPoints);
 
 
     // Stars — points with per-vertex color
@@ -834,15 +861,18 @@ export class GalaxyRegime extends Regime {
     return [gx, gz];
   }
 
-  // Newtonian field at a point: PM grid + softened central mass, blended to
-  // the ANALYTIC enclosed-mass pull near/beyond the grid edge. The PM grid
-  // truncates at sgSpan(), which would strand outliers on a force cliff; the
-  // analytic tail keeps them on the paper's RAR (deep-MOND binding) instead.
-  private sgNewton(x: number, z: number, cx: number, cz: number): [number, number] {
+  // Newtonian field of the baryons at a point in the plane: PM mesh of the
+  // stars about their centre (cx, cz), the softened central mass at (bx, bz),
+  // and the analytic enclosed-mass pull near and beyond the mesh edge (the
+  // mesh truncates at sgSpan(), which would strand outliers on a force cliff).
+  private sgNewton(x: number, z: number, cx: number, cz: number, bx = cx, bz = cz, withCentral = true): [number, number] {
     const X = x - cx, Z = z - cz;
     let [gx, gz] = this.sgSample(x, z, cx, cz);
-    const r2 = X * X + Z * Z + SG_BH_SOFT2, inv = 1 / Math.sqrt(r2), inv3 = inv * inv * inv, fb = G_SIM * this.sgBhMass * inv3;
-    gx += -fb * X; gz += -fb * Z;
+    if (withCentral) {
+      const BX = x - bx, BZ = z - bz;
+      const q = 1 / Math.sqrt(BX * BX + BZ * BZ + SG_BH_SOFT2), fb = G_SIM * this.sgBhMass * q * q * q;
+      gx -= fb * BX; gz -= fb * BZ;
+    }
     const r = Math.sqrt(X * X + Z * Z) + 1e-6, span = this.sgSpan(), w0 = 0.78 * span;
     if (r > w0) {
       const x1 = r / this.sgRd;
@@ -855,149 +885,185 @@ export class GalaxyRegime extends Regime {
     return [gx, gz];
   }
 
-  // Total acceleration per star: Newtonian (mesh + softened central mass, with
-  // the analytic far-field blend) plus the carrier's response (sgExcess). This
-  // is the hot loop, so the helpers are inlined with no per-star allocation.
-  // With the anchor at the stars' centre it must stay identical in the plane
-  // to sgNewton() + sgExcess(), which the initial conditions use.
+  // ---------------------------- Retained stock ----------------------------
+  // Paper App. O.3. Each galaxy carries a positive, conserved stock that moves
+  // as collisionless matter in the common potential, self-gravity included.
+  // Its equilibrium is the response law: the stock's pull is n* times the
+  // baryonic pull, n* = 1/(e^x − 1), x = √(g_b/a₀). The stock IS the response,
+  // so no formula-based extra pull is added on top of it.
   //
-  //   Newtonian   mesh field of the stars, sampled where the star is, plus the
-  //               central mass at the anchor (bx, bz, height by).
-  //   Response    n_B(|g_R|/a₀) g_R r̂ about the anchor, with g_R the radial
-  //               pull the same galaxy would exert if centred on the anchor.
-  //   Vertical    Newtonian. The stellar sheet pulls toward its own mid-plane
-  //               with 2πGΣ·tanh(y/z₀) (isothermal sheet). The central mass
-  //               and the response pull toward the anchor's height.
+  // Method (as in the paper's own spherical runs): the stock is a set of equal
+  // particles in 3D. Each component's pull on the other, and the stock's on
+  // itself, is the monopole of its mass about its own centre (shell theorem),
+  // read from a radial table rebuilt every step. The paper's contact selection,
+  // which steers the stock back to the law over about an orbital period, is
+  // not included: between seedings the stock evolves by gravity alone.
+
+  /** Mass inside radius r from a cumulative table (linear between nodes). */
+  private stEnclosed(tab: Float64Array, r: number): number {
+    const f = r * (SG_STOCK_BINS / SG_STOCK_RMAX);
+    if (f >= SG_STOCK_BINS) return tab[SG_STOCK_BINS];
+    const i = f | 0;
+    return tab[i] + (tab[i + 1] - tab[i]) * (f - i);
+  }
+
+  // Centres and enclosed-mass tables of both components, for this step.
+  private sgTables() {
+    const B = SG_STOCK_BINS, k = B / SG_STOCK_RMAX;
+    // stars: centre of mass of those near the last centre, and mean height
+    {
+      const cx = this.sgCx, cz = this.sgCz, lim2 = (1.5 * R_GAL) ** 2;
+      let sx = 0, sy = 0, sz = 0, n = 0;
+      for (const s of this.stars) {
+        if (s.state === 'absorbed') continue;
+        const X = s.body.pos[0] - cx, Z = s.body.pos[2] - cz;
+        if (X * X + Z * Z > lim2) continue;
+        sx += X; sz += Z; sy += s.body.pos[1]; n++;
+      }
+      if (n > 0) { this.sgCx = cx + sx / n; this.sgCz = cz + sz / n; this.sgCy = sy / n; }
+    }
+    // stock: centre of mass of the particles near the last centre
+    const P = this.stP, N = SG_STOCK_N;
+    {
+      const ox = this.sgSx, oy = this.sgSy, oz = this.sgSz, lim2 = (1.5 * SG_STOCK_RT) ** 2;
+      let sx = 0, sy = 0, sz = 0, n = 0;
+      for (let j = 0; j < N; j++) {
+        const X = P[j * 3] - ox, Y = P[j * 3 + 1] - oy, Z = P[j * 3 + 2] - oz;
+        if (X * X + Y * Y + Z * Z > lim2) continue;
+        sx += X; sy += Y; sz += Z; n++;
+      }
+      if (n > 0) { this.sgSx = ox + sx / n; this.sgSy = oy + sy / n; this.sgSz = oz + sz / n; }
+    }
+    // enclosed stock about the stock's centre
+    const st = this.stCum; st.fill(0);
+    {
+      const ox = this.sgSx, oy = this.sgSy, oz = this.sgSz, m = this.stMass;
+      for (let j = 0; j < N; j++) {
+        const X = P[j * 3] - ox, Y = P[j * 3 + 1] - oy, Z = P[j * 3 + 2] - oz;
+        const i = Math.min(B - 1, (Math.sqrt(X * X + Y * Y + Z * Z) * k) | 0);
+        st[i + 1] += m;
+      }
+      for (let i = 1; i <= B; i++) st[i] += st[i - 1];
+    }
+    // enclosed baryons about the stars' centre
+    const br = this.brCum; br.fill(0);
+    {
+      const ox = this.sgCx, oy = this.sgCy, oz = this.sgCz, m = this.sgDiskMass / N_STARS;
+      for (const s of this.stars) {
+        if (s.state === 'absorbed') continue;
+        const X = s.body.pos[0] - ox, Y = s.body.pos[1] - oy, Z = s.body.pos[2] - oz;
+        const i = Math.min(B - 1, (Math.sqrt(X * X + Y * Y + Z * Z) * k) | 0);
+        br[i + 1] += m;
+      }
+      for (let i = 1; i <= B; i++) br[i] += br[i - 1];
+    }
+  }
+
+  // Acceleration of every stock particle: its own monopole, the baryons'
+  // monopole, and the softened central mass.
+  private sgStockAccel() {
+    const P = this.stP, A = this.stA, N = SG_STOCK_N, B = SG_STOCK_BINS, k = B / SG_STOCK_RMAX;
+    const st = this.stCum, br = this.brCum, e2 = SG_STOCK_SOFT2, GMbh = G_SIM * this.sgBhMass;
+    const Sx = this.sgSx, Sy = this.sgSy, Sz = this.sgSz, Cx = this.sgCx, Cy = this.sgCy, Cz = this.sgCz;
+    const Bx = this.sgBx, By = this.sgBy, Bz = this.sgBz;
+    for (let j = 0; j < N; j++) {
+      const x = P[j * 3], y = P[j * 3 + 1], z = P[j * 3 + 2];
+      let dx = x - Sx, dy = y - Sy, dz = z - Sz, r2 = dx * dx + dy * dy + dz * dz, f = Math.sqrt(r2) * k, i = f | 0;
+      let M = f >= B ? st[B] : st[i] + (st[i + 1] - st[i]) * (f - i);
+      let q = 1 / Math.sqrt(r2 + e2), g = G_SIM * M * q * q * q;
+      let ax = -g * dx, ay = -g * dy, az = -g * dz;
+      dx = x - Cx; dy = y - Cy; dz = z - Cz; r2 = dx * dx + dy * dy + dz * dz; f = Math.sqrt(r2) * k; i = f | 0;
+      M = f >= B ? br[B] : br[i] + (br[i + 1] - br[i]) * (f - i);
+      q = 1 / Math.sqrt(r2 + e2); g = G_SIM * M * q * q * q;
+      ax -= g * dx; ay -= g * dy; az -= g * dz;
+      dx = x - Bx; dy = y - By; dz = z - Bz; q = 1 / Math.sqrt(dx * dx + dy * dy + dz * dz + SG_BH_SOFT2); g = GMbh * q * q * q;
+      A[j * 3] = ax - g * dx; A[j * 3 + 1] = ay - g * dy; A[j * 3 + 2] = az - g * dz;
+    }
+  }
+
+  // Total acceleration per star. This is the hot loop, so everything is
+  // inlined with no per-star allocation.
+  //
+  //   In the plane   mesh field of the stars (sampled about their centre),
+  //                  the softened central mass at (bx, by, bz), the analytic
+  //                  enclosed-mass pull near the mesh edge.
+  //   Stock          monopole of the live stock about its own centre, in 3D.
+  //                  This is the whole of the response (see above).
+  //   Vertical       the stellar sheet pulls toward its mid-plane with
+  //                  2πGΣ·tanh(y/z₀) (isothermal sheet), plus the vertical
+  //                  parts of the central mass and of the stock.
   private sgComputeAccel(bx: number, bz: number, by: number) {
     const cx = this.sgCx, cy = this.sgCy, cz = this.sgCz;
     this.sgField(cx, cz);
     this.sgBx = bx; this.sgBy = by; this.sgBz = bz;
     const stars = this.stars, N = SG_GN, span = this.sgSpan(), inv = 1 / this.sgCell();
     const ox = cx - span, oz = cz - span, Fx = this.sgFx, Fz = this.sgFz, dens = this.sgDens;
-    const sx = bx - cx, sz = bz - cz, shifted = sx * sx + sz * sz > 1e-10;
-    const w0 = 0.78 * span, a0 = this.a0Eff, GMbh = G_SIM * this.sgBhMass, Rd = this.sgRd, Md = this.sgDiskMass, Mbh = this.sgBhMass;
+    const w0 = 0.78 * span, GMbh = G_SIM * this.sgBhMass, Rd = this.sgRd, Md = this.sgDiskMass, Mbh = this.sgBhMass;
     const ax = this.sgAx, az = this.sgAz, ay = this.sgAy, top = N - 1;
     const sheet = 2 * Math.PI * G_SIM * inv * inv, invZ0 = 1 / SG_Z0;
+    const st = this.stCum, B = SG_STOCK_BINS, kS = B / SG_STOCK_RMAX, e2 = SG_STOCK_SOFT2;
+    const Sx = this.sgSx, Sy = this.sgSy, Sz = this.sgSz;
     for (let i = 0; i < stars.length; i++) {
       const s = stars[i];
       if (s.state === 'absorbed') { ax[i] = 0; az[i] = 0; ay[i] = 0; continue; }
-      const p = s.body.pos, X = p[0] - bx, Z = p[2] - bz, Y = p[1] - by;
-      // --- Newtonian: mesh field where the star is (clamped at the grid edge)
-      let fx = (p[0] - ox) * inv, fz = (p[2] - oz) * inv;
-      let i0 = Math.floor(fx), j0 = Math.floor(fz), tx = fx - i0, tz = fz - j0;
-      let ia = i0 < 0 ? 0 : i0 > top ? top : i0, ib = i0 + 1 < 0 ? 0 : i0 + 1 > top ? top : i0 + 1;
-      let ja = (j0 < 0 ? 0 : j0 > top ? top : j0) * N, jb = (j0 + 1 < 0 ? 0 : j0 + 1 > top ? top : j0 + 1) * N;
-      let w00 = (1 - tx) * (1 - tz), w10 = tx * (1 - tz), w01 = (1 - tx) * tz, w11 = tx * tz;
+      const p = s.body.pos, X = p[0] - cx, Z = p[2] - cz, yc = p[1] - cy;
+      // mesh field where the star is (clamped at the grid edge)
+      const fx = (p[0] - ox) * inv, fz = (p[2] - oz) * inv;
+      const i0 = Math.floor(fx), j0 = Math.floor(fz), tx = fx - i0, tz = fz - j0;
+      const ia = i0 < 0 ? 0 : i0 > top ? top : i0, ib = i0 + 1 < 0 ? 0 : i0 + 1 > top ? top : i0 + 1;
+      const ja = (j0 < 0 ? 0 : j0 > top ? top : j0) * N, jb = (j0 + 1 < 0 ? 0 : j0 + 1 > top ? top : j0 + 1) * N;
+      const w00 = (1 - tx) * (1 - tz), w10 = tx * (1 - tz), w01 = (1 - tx) * tz, w11 = tx * tz;
       let gx = Fx[ja + ia] * w00 + Fx[ja + ib] * w10 + Fx[jb + ia] * w01 + Fx[jb + ib] * w11;
       let gz = Fz[ja + ia] * w00 + Fz[ja + ib] * w10 + Fz[jb + ia] * w01 + Fz[jb + ib] * w11;
       // surface density of the sheet under the star (zero off the grid)
       const sig = i0 >= 0 && i0 < top && j0 >= 0 && j0 < top
         ? dens[ja + ia] * w00 + dens[ja + ib] * w10 + dens[jb + ia] * w01 + dens[jb + ib] * w11 : 0;
-      // softened central mass, at the anchor
-      const rr = X * X + Z * Z, q = 1 / Math.sqrt(rr + Y * Y + SG_BH_SOFT2), fb = GMbh * q * q * q;
-      const r = Math.sqrt(rr) + 1e-6;
-      // --- the field the response reads: the same galaxy as if centred on the
-      // anchor. That is the mesh sampled at (star − shift), with the central
-      // mass at its centre. Unshifted, it is the Newtonian field itself.
-      let hx = gx - fb * X, hz = gz - fb * Z;
-      if (shifted) {
-        fx -= sx * inv; fz -= sz * inv;
-        i0 = Math.floor(fx); j0 = Math.floor(fz); tx = fx - i0; tz = fz - j0;
-        ia = i0 < 0 ? 0 : i0 > top ? top : i0; ib = i0 + 1 < 0 ? 0 : i0 + 1 > top ? top : i0 + 1;
-        ja = (j0 < 0 ? 0 : j0 > top ? top : j0) * N; jb = (j0 + 1 < 0 ? 0 : j0 + 1 > top ? top : j0 + 1) * N;
-        w00 = (1 - tx) * (1 - tz); w10 = tx * (1 - tz); w01 = (1 - tx) * tz; w11 = tx * tz;
-        hx = Fx[ja + ia] * w00 + Fx[ja + ib] * w10 + Fx[jb + ia] * w01 + Fx[jb + ib] * w11 - fb * X;
-        hz = Fz[ja + ia] * w00 + Fz[ja + ib] * w10 + Fz[jb + ia] * w01 + Fz[jb + ib] * w11 - fb * Z;
-      }
-      if (r > w0) {                       // analytic enclosed-mass pull near and beyond that grid's edge
+      // softened central mass
+      const BX = p[0] - bx, BZ = p[2] - bz, BY = p[1] - by;
+      const q = 1 / Math.sqrt(BX * BX + BZ * BZ + BY * BY + SG_BH_SOFT2), fb = GMbh * q * q * q;
+      gx -= fb * BX; gz -= fb * BZ;
+      let gy = -sheet * sig * Math.tanh(yc * invZ0) - fb * BY;
+      const r = Math.sqrt(X * X + Z * Z) + 1e-6;
+      if (r > w0) {                       // analytic enclosed-mass pull near and beyond the mesh edge
         const x1 = r / Rd, gFar = G_SIM * (Mbh + Md * (1 - (1 + x1) * Math.exp(-x1))) / (r * r);
         const w = Math.min(1, (r - w0) / (span - w0));
-        hx = (1 - w) * hx - w * gFar * X / r;
-        hz = (1 - w) * hz - w * gFar * Z / r;
+        gx = (1 - w) * gx - w * gFar * X / r;
+        gz = (1 - w) * gz - w * gFar * Z / r;
+        gy -= w * gFar / r * yc;          // out there the galaxy pulls as a whole, tilted toward the plane
       }
-      gx -= fb * X; gz -= fb * Z;
-      // the star's own Newtonian field blends to the analytic pull about the
-      // stars' centre near the edge of the mesh
-      let far = 0;
-      const XC = p[0] - cx, ZC = p[2] - cz, rc = Math.sqrt(XC * XC + ZC * ZC) + 1e-6;
-      if (rc > w0) {
-        const x1 = rc / Rd, gFar = G_SIM * (Mbh + Md * (1 - (1 + x1) * Math.exp(-x1))) / (rc * rc);
-        const w = Math.min(1, (rc - w0) / (span - w0));
-        if (shifted) { gx = (1 - w) * gx - w * gFar * XC / rc; gz = (1 - w) * gz - w * gFar * ZC / rc; }
-        else { gx = hx; gz = hz; }
-        far = w * gFar / rc;              // the whole galaxy's pull, tilted toward the plane, per unit height
-      }
-      // response on the radial component: ν − 1 = n_B = 1/(e^{√y} − 1)
-      const gR = (hx * X + hz * Z) / r;
-      const y = (gR < 0 ? -gR : gR) / a0;
-      const k = (nuRAR(y) - 1) * gR / r;
-      ax[i] = gx + k * X; az[i] = gz + k * Z;
-      ay[i] = -(sheet * sig * Math.tanh((p[1] - cy) * invZ0) + far * (p[1] - cy)) + (k - fb) * Y;
+      // the stock
+      const dx = p[0] - Sx, dy = p[1] - Sy, dz = p[2] - Sz, r2 = dx * dx + dy * dy + dz * dz;
+      const f = Math.sqrt(r2) * kS, k0 = f | 0;
+      const M = f >= B ? st[B] : st[k0] + (st[k0 + 1] - st[k0]) * (f - k0);
+      const qs = 1 / Math.sqrt(r2 + e2), gs = G_SIM * M * qs * qs * qs;
+      ax[i] = gx - gs * dx; az[i] = gz - gs * dz; ay[i] = gy - gs * dy;
     }
   }
 
-  // Field felt by a test body (the small black holes), built the same way as
-  // for a star: Newtonian where it is, response about the anchor, and the
-  // same vertical pull.
-  private sgTestAccel(x: number, yy: number, z: number): [number, number, number] {
-    const bx = this.sgBx, bz = this.sgBz, cx = this.sgCx, cz = this.sgCz;
-    const X = x - bx, Z = z - bz, Y = yy - this.sgBy, r = Math.sqrt(X * X + Z * Z) + 1e-6;
-    const [hx, hz] = this.sgNewton(x, z, bx, bz);            // the galaxy as if centred on the anchor
-    const gR = (hx * X + hz * Z) / r, k = (nuRAR(Math.abs(gR) / this.a0Eff) - 1) * gR / r;
-    const q = 1 / Math.sqrt(X * X + Z * Z + SG_BH_SOFT2), fb = G_SIM * this.sgBhMass * q * q * q;
-    let gx = hx, gz = hz;
-    if ((bx - cx) ** 2 + (bz - cz) ** 2 > 1e-10) {
-      // true Newtonian field: mesh about the stars' centre, central mass at the anchor
-      [gx, gz] = this.sgSample(x, z, cx, cz);
-      gx -= fb * X; gz -= fb * Z;
-    }
+  // Field felt by a body that is not a star (the black holes), built the same
+  // way: baryons' mesh field, central mass, stock, and the sheet's vertical pull.
+  private sgTestAccel(x: number, yy: number, z: number, withCentral = true): [number, number, number] {
+    const cx = this.sgCx, cz = this.sgCz;
+    let [gx, gz] = this.sgNewton(x, z, cx, cz, this.sgBx, this.sgBz, withCentral);
     // surface density under the body (zero off the grid)
     const N = SG_GN, inv = 1 / this.sgCell(), span = this.sgSpan();
     const fx = (x - cx + span) * inv, fz = (z - cz + span) * inv, i0 = Math.floor(fx), j0 = Math.floor(fz), tx = fx - i0, tz = fz - j0;
     const d = this.sgDens, o = j0 * N + i0;
     const sig = i0 >= 0 && i0 < N - 1 && j0 >= 0 && j0 < N - 1
       ? (d[o] * (1 - tx) + d[o + 1] * tx) * (1 - tz) + (d[o + N] * (1 - tx) + d[o + N + 1] * tx) * tz : 0;
-    const gy = -2 * Math.PI * G_SIM * inv * inv * sig * Math.tanh((yy - this.sgCy) / SG_Z0) + (k - fb) * Y;
-    return [gx + k * X, gy, gz + k * Z];
-  }
-
-  // Where the stars are now: centre of mass of those near the last centre,
-  // and their mean height.
-  private sgRecentre() {
-    const cx = this.sgCx, cz = this.sgCz, lim2 = (1.5 * R_GAL) ** 2;
-    let sx = 0, sy = 0, sz = 0, n = 0;
-    for (const s of this.stars) {
-      if (s.state === 'absorbed') continue;
-      const X = s.body.pos[0] - cx, Z = s.body.pos[2] - cz;
-      if (X * X + Z * Z > lim2) continue;
-      sx += X; sz += Z; sy += s.body.pos[1]; n++;
+    let gy = -2 * Math.PI * G_SIM * inv * inv * sig * Math.tanh((yy - this.sgCy) / SG_Z0);
+    if (withCentral) {
+      const BX = x - this.sgBx, BY = yy - this.sgBy, BZ = z - this.sgBz;
+      const q = 1 / Math.sqrt(BX * BX + BY * BY + BZ * BZ + SG_BH_SOFT2);
+      gy -= G_SIM * this.sgBhMass * q * q * q * BY;
     }
-    if (n > 0) { this.sgCx = cx + sx / n; this.sgCz = cz + sz / n; this.sgCy = sy / n; }
+    const dx = x - this.sgSx, dy = yy - this.sgSy, dz = z - this.sgSz, r2 = dx * dx + dy * dy + dz * dz;
+    const qs = 1 / Math.sqrt(r2 + SG_STOCK_SOFT2), gs = G_SIM * this.stEnclosed(this.stCum, Math.sqrt(r2)) * qs * qs * qs;
+    return [gx - gs * dx, gy - gs * dy, gz - gs * dz];
   }
 
-  // The carrier's response to the baryonic field (paper §15, "direction-
-  // stiffness completion for resolved disks"). The excess flux is
-  //   J_⊥ = n_B(x̃) (ê·∇Φ_b) ê,   x̃ = (|ê·∇Φ_b| / a₀)^{1/2},   n_B = 1/(e^x − 1),
-  // with ê a stiff, near-radial director: its coherence length (≈ 6 kpc in
-  // the Milky Way) is far larger than the disk's thickness or an arm's
-  // width, so it cannot follow local structure. Here ê is the radial unit
-  // vector from the galaxy's centre, and the in-plane excess is taken as J_⊥
-  // itself. That is exact for an axisymmetric disk and matches the paper's
-  // full Poisson solve to ~0.01 dex on real rotation curves.
-  //
-  // What this changes versus boosting the whole vector by ν(|g|): the
-  // tangential pull of a bar or an arm stays Newtonian. The local form
-  // amplified exactly those torques by ν > 1 in the outer disk, which is
-  // what flung arms outward and inflated the disk.
-  private sgExcess(gx: number, gz: number, X: number, Z: number): [number, number] {
-    const r = Math.sqrt(X * X + Z * Z) + 1e-9;
-    const gR = (gx * X + gz * Z) / r;                       // radial component (negative = inward)
-    const nB = nuRAR(Math.abs(gR) / this.a0Eff) - 1;        // ν = 1 + n_B
-    const k = nB * gR / r;
-    return [k * X, k * Z];
-  }
-
-  // (Re)seed a warm, Q-stable exponential disk around the SMBH and prime accel.
+  // (Re)seed the galaxy in equilibrium about (cx, cy, cz): a warm, Q-stable
+  // exponential disk of stars, and the stock at the response law around it.
   private sgInit(cx: number, cy: number, cz: number) {
     const Q = this.sgQv;
     if (!this.sgKhatRe) this.sgBuildKernel();
@@ -1015,25 +1081,100 @@ export class GalaxyRegime extends Regime {
       s.body.pos[1] = cy + SG_Z0 * Math.atanh(2 * u - 1);
       if (s.state === 'absorbed') s.state = 'main';
     }
+    this.sgCx = cx; this.sgCy = cy; this.sgCz = cz;
+    this.sgBx = cx; this.sgBy = cy; this.sgBz = cz;
+    this.sgSx = cx; this.sgSy = cy; this.sgSz = cz;
     this.sgField(cx, cz);
-    // azimuthally-averaged actual circular speed from the field
-    const NB = 48, vcb = new Float64Array(NB), cnt = new Float64Array(NB);
+
+    // Azimuthally averaged radial baryonic pull g_b(r) in the plane, from the
+    // actual mesh field of these stars.
+    const NB = 48, gb = new Float64Array(NB), cnt = new Float64Array(NB);
     for (const s of this.stars) {
       const X = s.body.pos[0] - cx, Z = s.body.pos[2] - cz, r = Math.hypot(X, Z);
       const [gx, gz] = this.sgNewton(s.body.pos[0], s.body.pos[2], cx, cz);
-      const [ex, ez] = this.sgExcess(gx, gz, X, Z);
-      const gr = -((gx + ex) * X + (gz + ez) * Z) / Math.max(r, 1e-3);
-      const bn = Math.min(NB - 1, (r / R_GAL * NB) | 0); if (gr > 0) { vcb[bn] += Math.sqrt(gr * r); cnt[bn]++; }
+      const bn = Math.min(NB - 1, (r / R_GAL * NB) | 0);
+      gb[bn] += -(gx * X + gz * Z) / Math.max(r, 1e-3); cnt[bn]++;
     }
-    for (let bn = 0; bn < NB; bn++) vcb[bn] = cnt[bn] > 0 ? vcb[bn] / cnt[bn] : (bn > 0 ? vcb[bn - 1] : 0);
-    for (let p = 0; p < 2; p++) { const t = vcb.slice(); for (let bn = 1; bn < NB - 1; bn++) vcb[bn] = (t[bn - 1] + t[bn] + t[bn + 1]) / 3; }
+    for (let bn = 0; bn < NB; bn++) gb[bn] = cnt[bn] > 0 ? Math.max(gb[bn] / cnt[bn], 0) : (bn > 0 ? gb[bn - 1] : 0);
+    for (let p = 0; p < 2; p++) { const t = gb.slice(); for (let bn = 1; bn < NB - 1; bn++) gb[bn] = (t[bn - 1] + t[bn] + t[bn + 1]) / 3; }
+    const farMass = (r: number) => this.sgBhMass + this.sgDiskMass * (1 - (1 + r / this.sgRd) * Math.exp(-r / this.sgRd));
+    const rLast = R_GAL * (NB - 0.5) / NB, farScale = gb[NB - 1] / (G_SIM * farMass(rLast) / (rLast * rLast));
+    // g_b at any radius: the binned field inside the disk. Outside it, the
+    // enclosed-mass pull, matched at the last bin; the disk's excess over a
+    // point mass there is a quadrupole and fades as (R/r)².
+    const gbAt = (r: number) => {
+      if (r >= rLast) return (1 + (farScale - 1) * (rLast / r) ** 2) * G_SIM * farMass(r) / (r * r);
+      const f = r / R_GAL * NB - 0.5;
+      if (f <= 0) return gb[0] * Math.max(r, 0) / (0.5 * R_GAL / NB);   // rises from zero at the centre
+      const i = f | 0;
+      return gb[i] + (gb[Math.min(NB - 1, i + 1)] - gb[i]) * (f - i);
+    };
+
+    // The stock's equilibrium: enclosed stock M_R(<r) = r² n* g_b / G with
+    // n* = ν − 1 = 1/(e^{√(g_b/a₀)} − 1). Enclosed mass cannot decrease
+    // outward (O.3's positivity projection, here a running maximum). It is
+    // followed out to SG_STOCK_RT; by the shell theorem the stock beyond does
+    // not pull on anything inside.
+    const B = SG_STOCK_BINS, dr = SG_STOCK_RMAX / B, a0 = this.a0Eff;
+    const MR = new Float64Array(B + 1), gT = new Float64Array(B + 1);
+    const soft = (M: number, r: number) => G_SIM * M * r / Math.pow(r * r + SG_STOCK_SOFT2, 1.5);
+    // Past SG_STOCK_RT the followed stock is tapered off smoothly instead of
+    // cut: a sharp edge has no velocity spread to hold it up, falls inward as
+    // a shell and sets the whole stock pulsing.
+    const taper = 0.15 * SG_STOCK_RT;
+    let slopeT = 0;
+    for (let i = 1; i <= B; i++) {
+      const r = i * dr;
+      if (r <= SG_STOCK_RT) {
+        const g = gbAt(r);
+        MR[i] = Math.max(MR[i - 1], r * r * (nuRAR(g / a0) - 1) * g / G_SIM);
+        slopeT = (MR[i] - MR[Math.max(0, i - 4)]) / (Math.min(i, 4) * dr);
+      } else {
+        MR[i] = MR[i - 1] + slopeT * Math.exp(-(r - SG_STOCK_RT) / taper) * dr;
+      }
+    }
+    // Total pull on a stock particle, as sgStockAccel applies it: the baryons
+    // as a sphere (their enclosed mass) plus the stock's own.
+    for (let i = 0; i <= B; i++) { const r = i * dr; gT[i] = soft(farMass(r), r) + soft(MR[i], r); }
+    const Mtot = MR[B];
+    this.stMass = Mtot / SG_STOCK_N;
+
+    // Isotropic velocity dispersion that supports that stock in the total
+    // potential (radial Jeans equation, integrated inward from the edge).
+    const rho = new Float64Array(B), sig2 = new Float64Array(B);
+    for (let i = 0; i < B; i++) { const rm = (i + 0.5) * dr; rho[i] = (MR[i + 1] - MR[i]) / (4 * Math.PI * rm * rm * dr); }
+    let acc = 0;
+    for (let i = B - 1; i >= 0; i--) {
+      const gm = 0.5 * (gT[i] + gT[i + 1]);
+      acc += 0.5 * rho[i] * gm * dr;
+      sig2[i] = rho[i] > 0 ? acc / rho[i] : 0;
+      acc += 0.5 * rho[i] * gm * dr;
+    }
+    // Draw the particles: radius from the enclosed-mass curve, random
+    // direction, Gaussian velocities at the local dispersion.
+    const P = this.stP, V = this.stV;
+    for (let j = 0; j < SG_STOCK_N; j++) {
+      const m = (j + Math.random()) / SG_STOCK_N * Mtot;
+      let lo = 0, hi = B;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (MR[mid] <= m) lo = mid; else hi = mid; }
+      const span = MR[lo + 1] - MR[lo], r = (lo + (span > 0 ? (m - MR[lo]) / span : Math.random())) * dr;
+      const cz1 = 2 * Math.random() - 1, sn = Math.sqrt(1 - cz1 * cz1), ph = 2 * Math.PI * Math.random();
+      P[j * 3] = cx + r * sn * Math.cos(ph); P[j * 3 + 1] = cy + r * cz1; P[j * 3 + 2] = cz + r * sn * Math.sin(ph);
+      const sg = Math.sqrt(sig2[Math.min(B - 1, lo)]);
+      V[j * 3] = sg * this.sgGauss(); V[j * 3 + 1] = sg * this.sgGauss(); V[j * 3 + 2] = sg * this.sgGauss();
+    }
+
+    // Circular speed in the plane from the total pull (baryons + stock).
+    const vcb = new Float64Array(NB);
+    for (let bn = 0; bn < NB; bn++) { const r = R_GAL * (bn + 0.5) / NB; vcb[bn] = Math.sqrt(Math.max(0, r * (gbAt(r) + soft(this.stEnclosed(MR, r), r)))); }
     const S0 = this.sgDiskMass / (2 * Math.PI * this.sgRd * this.sgRd);
     for (const s of this.stars) {
       const X = s.body.pos[0] - cx, Z = s.body.pos[2] - cz, r = Math.hypot(X, Z), th = Math.atan2(Z, X);
       const v = vcb[Math.min(NB - 1, (r / R_GAL * NB) | 0)], O = v / Math.max(r, 1e-3), k = Math.SQRT2 * O;
       const Sig = S0 * Math.exp(-r / this.sgRd);
-      const gbar = G_SIM * (this.sgBhMass + this.sgDiskMass * (1 - (1 + r / this.sgRd) * Math.exp(-r / this.sgRd))) / Math.max(r * r, 1e-3);
-      let sR = Q * 3.36 * G_SIM * nuRAR(gbar / this.a0Eff) * Sig / Math.max(k, 1e-3);
+      // Toomre: the disk's own gravity is Newtonian (the stock is a separate,
+      // smooth component), so σ_R = Q · 3.36 G Σ / κ.
+      let sR = Q * 3.36 * G_SIM * Sig / Math.max(k, 1e-3);
       // Epicyclic setup is invalid inside ~0.7 Rd (Springel/makedisk floor the
       // centre for the same reason): cap the central dispersion harder and
       // floor the mean rotation so inner stars orbit instead of raining in.
@@ -1046,21 +1187,21 @@ export class GalaxyRegime extends Regime {
       // Vertical dispersion that holds that profile up: σ_y² = πGΣz₀.
       s.body.vel[1] = this.sgGauss() * Math.sqrt(Math.PI * G_SIM * Sig * SG_Z0);
     }
-    // The small black holes are test bodies in the same field: put each on
+    // The black holes are test bodies in the same field: put each small one on
     // the circular orbit at its radius, circling the way it already was.
     for (const bh of this.bhs) {
-      if (bh.isCentral) continue;
-      const b = bh.body, X = b.pos[0] - cx, Z = b.pos[2] - cz, r = Math.hypot(X, Z);
+      const b = bh.body;
+      if (bh.isCentral) { b.vel[0] = 0; b.vel[1] = 0; b.vel[2] = 0; continue; }
+      const X = b.pos[0] - cx, Z = b.pos[2] - cz, r = Math.hypot(X, Z);
       if (r < 1e-3) continue;
       const v = vcb[Math.min(NB - 1, (r / R_GAL * NB) | 0)];
       const sgn = X * b.vel[2] - Z * b.vel[0] < 0 ? -1 : 1;
       b.vel[0] = -sgn * Z / r * v; b.vel[1] = 0; b.vel[2] = sgn * X / r * v;
     }
-    this.sgCx = cx; this.sgCy = cy; this.sgCz = cz;
-    this.sgBx = cx; this.sgBy = cy; this.sgBz = cz;
-    this.sgBvx = 0; this.sgBvy = 0; this.sgBvz = 0;
+    this.sgTables();
     this.sgAx.fill(0); this.sgAz.fill(0); this.sgAy.fill(0);
     this.sgComputeAccel(cx, cz, cy);
+    this.sgStockAccel();
     let re = 0, n = 0; for (const s of this.stars) { const X = s.body.pos[0] - cx, Z = s.body.pos[2] - cz; re += X * X + Z * Z; n++; }
     this.sgInitRrms = Math.sqrt(re / Math.max(n, 1));
   }
@@ -1120,24 +1261,14 @@ export class GalaxyRegime extends Regime {
     this.sgGlowTex.needsUpdate = true;
   }
 
-  // One leapfrog (KDK) step in three dimensions + health metrics. The central
-  // black hole stays where it is put and the carrier's anchor follows it; the
-  // stars and the small black holes move by gravity alone.
+  // One leapfrog (KDK) step in three dimensions + health metrics. Stars, stock
+  // and black holes all move by gravity alone. Nothing is repositioned by hand
+  // here; a drag of the central hole displaces the stock (see pick()).
   private sgUpdate(visDt: number, central: BHView | undefined) {
     const stars = this.stars, ax = this.sgAx, ay = this.sgAy, az = this.sgAz;
+    const P = this.stP, V = this.stV, A = this.stA, NS = SG_STOCK_N * 3;
+    const hole = central?.body;
     const dt = Math.min(Math.abs(visDt), SG_DT_MAX);
-    if (central && dt > 1e-6) {
-      // The anchor follows the hole as a critically damped spring, in sim
-      // time. An instant jump of the anchor is a violent kick: the disk
-      // sloshes for a long time and puffs up. At this rate it starts and
-      // stops smoothly over about one slosh period, and the disk arrives
-      // intact (tested: 10 units sideways, 6 units up).
-      const H = central.body.pos, w = SG_ANCHOR_RATE, c1 = w * w * dt, c2 = 1 - 2 * w * dt;
-      this.sgBvx = this.sgBvx * c2 + c1 * (H[0] - this.sgBx);
-      this.sgBvy = this.sgBvy * c2 + c1 * (H[1] - this.sgBy);
-      this.sgBvz = this.sgBvz * c2 + c1 * (H[2] - this.sgBz);
-      this.sgBx += dt * this.sgBvx; this.sgBy += dt * this.sgBvy; this.sgBz += dt * this.sgBvz;
-    }
     if (dt > 1e-6) {
       const h = 0.5 * dt;
       for (let i = 0; i < stars.length; i++) {
@@ -1146,20 +1277,44 @@ export class GalaxyRegime extends Regime {
         v[0] += h * ax[i]; v[1] += h * ay[i]; v[2] += h * az[i];
         p[0] += dt * v[0]; p[1] += dt * v[1]; p[2] += dt * v[2];
       }
-      this.sgRecentre();
+      for (let q = 0; q < NS; q++) { V[q] += h * A[q]; P[q] += dt * V[q]; }
+      // The central mass sits on the hole, or at the stars' centre if there is none.
+      this.sgTables();
+      if (hole) { this.sgBx = hole.pos[0]; this.sgBy = hole.pos[1]; this.sgBz = hole.pos[2]; }
+      else { this.sgBx = this.sgCx; this.sgBy = this.sgCy; this.sgBz = this.sgCz; }
       this.sgComputeAccel(this.sgBx, this.sgBz, this.sgBy);
+      this.sgStockAccel();
       for (let i = 0; i < stars.length; i++) {
         const s = stars[i]; if (s.state === 'absorbed') continue;
         const v = s.body.vel;
         v[0] += h * ax[i]; v[1] += h * ay[i]; v[2] += h * az[i];
       }
-      // Small black holes: test bodies in the same field (kick, then drift).
+      for (let q = 0; q < NS; q++) V[q] += h * A[q];
+      // Black holes: test bodies in the same field (kick, then drift). The
+      // central one does not feel its own softened mass, and stays put while held.
       for (const bh of this.bhs) {
         const b = bh.body;
-        if (bh.isCentral || b.fixed) continue;
-        const [gx, gy, gz] = this.sgTestAccel(b.pos[0], b.pos[1], b.pos[2]);
+        if (bh.isCentral ? this.holeHeld : b.fixed) continue;
+        const [gx, gy, gz] = this.sgTestAccel(b.pos[0], b.pos[1], b.pos[2], !bh.isCentral);
         b.vel[0] += dt * gx; b.vel[1] += dt * gy; b.vel[2] += dt * gz;
         b.pos[0] += dt * b.vel[0]; b.pos[1] += dt * b.vel[1]; b.pos[2] += dt * b.vel[2];
+      }
+      // Stay in the frame of the whole galaxy's centre of mass. The monopole
+      // tables and the mesh-edge blend are not exactly momentum-conserving, and
+      // the leftover would let the galaxy creep out of view over minutes.
+      {
+        const ms = this.sgDiskMass / N_STARS, mr = this.stMass;
+        let px = 0, py = 0, pz = 0, n = 0;
+        for (const s of stars) { if (s.state === 'absorbed') continue; px += s.body.vel[0]; py += s.body.vel[1]; pz += s.body.vel[2]; n++; }
+        let qx = 0, qy = 0, qz = 0;
+        for (let q = 0; q < NS; q += 3) { qx += V[q]; qy += V[q + 1]; qz += V[q + 2]; }
+        const m = n * ms + SG_STOCK_N * mr;
+        if (m > 0) {
+          const ux = (px * ms + qx * mr) / m, uy = (py * ms + qy * mr) / m, uz = (pz * ms + qz * mr) / m;
+          for (const s of stars) { if (s.state === 'absorbed') continue; s.body.vel[0] -= ux; s.body.vel[1] -= uy; s.body.vel[2] -= uz; }
+          for (let q = 0; q < NS; q += 3) { V[q] -= ux; V[q + 1] -= uy; V[q + 2] -= uz; }
+          for (const bh of this.bhs) { if (bh.isCentral ? this.holeHeld : bh.body.fixed) continue; bh.body.vel[0] -= ux; bh.body.vel[1] -= uy; bh.body.vel[2] -= uz; }
+        }
       }
     }
     const cx = this.sgCx, cz = this.sgCz;
@@ -1441,6 +1596,19 @@ export class GalaxyRegime extends Regime {
     else         this.entGroup.position.set(0, 0, 0);
     this.entGroup.rotation.y = this.wallTime * 0.04;
     this.entGroup.visible = ctx.entanglementOn;
+    // Stock points: on with the toggle, and while (and shortly after) the
+    // stock is displaced, so what is being moved can be seen.
+    {
+      const off = Math.hypot(this.sgSx - this.sgCx, this.sgSy - this.sgCy, this.sgSz - this.sgCz);
+      const want = ctx.entanglementOn || this.holeHeld || off > 1.0 ? 1 : 0;
+      this.stShow += (want - this.stShow) * Math.min(1, ctx.dtWall * 2.5);
+      const vis = this.sgActive && this.stShow > 0.01;
+      this.stPoints.visible = vis;
+      if (vis) {
+        (this.stPoints.material as THREE.PointsMaterial).opacity = 0.7 * this.stShow;
+        (this.stPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      }
+    }
     this.flMaterial.opacity = ctx.entanglementOn ? 0.55 * haloPulse : 0;
 
     // Telegrapher waves advance with sim-time (paper §17: D/τ₀ = c²)
@@ -1605,20 +1773,29 @@ export class GalaxyRegime extends Regime {
         dragPlaneNormal: up,
         dragLift: true,
         onDragMove: (p, lift) => {
-          // Only the hole moves. The carrier's anchor then follows it, and the
-          // stars, which are not carried, travel to it by gravity (sgUpdate).
-          // A plain drag slides it at its current height, kept within reach
-          // of the force grid; with Shift it goes straight up or down.
+          // The hand moves the hole and carries the galaxy's stock with it, by
+          // the same displacement. The stars are not carried. This grab is the
+          // only thing done by hand: once released, stars, stock and hole all
+          // move by gravity alone. A plain drag slides at the current height,
+          // kept within reach of the force grid; with Shift it goes straight
+          // up or down.
+          const b = bh.body, ox = b.pos[0], oy = b.pos[1], oz = b.pos[2];
           if (lift) {
-            bh.body.pos[1] = this.sgCy + Math.max(-R_GAL, Math.min(R_GAL, p.y - this.sgCy));
+            b.pos[1] = this.sgCy + Math.max(-R_GAL, Math.min(R_GAL, p.y - this.sgCy));
           } else {
             let X = p.x - this.sgCx, Z = p.z - this.sgCz;
             const r = Math.hypot(X, Z), rMax = 1.3 * R_GAL;
             if (r > rMax) { X *= rMax / r; Z *= rMax / r; }
-            bh.body.pos[0] = this.sgCx + X; bh.body.pos[2] = this.sgCz + Z;
+            b.pos[0] = this.sgCx + X; b.pos[2] = this.sgCz + Z;
           }
+          const dx = b.pos[0] - ox, dy = b.pos[1] - oy, dz = b.pos[2] - oz, P = this.stP;
+          for (let q = 0; q < P.length; q += 3) { P[q] += dx; P[q + 1] += dy; P[q + 2] += dz; }
+          this.sgSx += dx; this.sgSy += dy; this.sgSz += dz;
+          b.vel[0] = 0; b.vel[1] = 0; b.vel[2] = 0;
+          this.holeHeld = true;
         },
         onDragEnd: () => {
+          this.holeHeld = false;
           this.telegrapher.emit(bh.mesh.position.clone(), R_GAL * 1.6, 0.8);
         }
       };
@@ -1700,7 +1877,7 @@ export class GalaxyRegime extends Regime {
         { k: 't_evap', v: `~${(h.t_evap / 3.156e16 / 1e9).toExponential(1)} Gyr` },
       ],
       note: bh.isCentral
-        ? 'q(r) = 1 − 2GM/c²r → q = 0 at horizon. S_BH = A/4 from ln 2 per face. Scrambling floor t_scr ≳ βℏ/(2π)·ln(S/k_B) — Vikram, Shou, Galitski PRL 2026. Drag it and only the hole moves. The galaxy\'s gravity centre then follows it and the stars travel over and settle around it, at the simulation\'s own speed. Hold Shift while dragging to lift it above or below the disk.'
+        ? 'q(r) = 1 − 2GM/c²r → q = 0 at horizon. S_BH = A/4 from ln 2 per face. Scrambling floor t_scr ≳ βℏ/(2π)·ln(S/k_B) — Vikram, Shou, Galitski PRL 2026. Drag it to pull the galaxy\'s stock away from its stars, then let go: stars, stock and hole all move by gravity alone until they settle. Hold Shift while dragging to lift it above or below the disk.'
         : 'Collapsed massive star. Same N² = q as the SMBH; T_H ∝ 1/M runs hotter, so t_scr ∝ M·ln M is much shorter.'
     };
   }

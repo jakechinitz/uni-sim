@@ -101,11 +101,16 @@ decorative, or open issue. In short:
   show the same history. Linear growth matches theory to 3 %. The amplitude
   σ₈ and tilt n_s are observational inputs. The galactic response law is not
   applied at this scale: the paper's cosmological stock enters no response cell.
-- **Galaxies.** Stars feel each other through a particle-mesh solve plus the
-  paper's response `g_obs = g_bar/(1 − e^{−√(g_bar/a₀)})`, applied by the
-  paper's disk rule: the response acts on the radial component of the
-  baryonic field (a stiff, near-radial director), so the tangential pull of
-  bars and arms stays Newtonian. `a₀(z) = ε c H(z)` follows the epoch.
+- **Galaxies.** Stars feel each other through a particle-mesh solve, plus the
+  gravity of the galaxy's retained stock (paper App. O.3): 12,000 live,
+  collisionless particles seeded on the response law
+  `g_obs = g_bar/(1 − e^{−√(g_bar/a₀)})`, with `a₀(z) = ε c H(z)` at the epoch
+  of seeding. The stock's pull is the response, so no formula-based extra
+  pull is added. Each component pulls on the other through the enclosed mass
+  about its centre, as in the paper's spherical runs. Dragging the central
+  black hole pulls the stock away from the stars by hand; after release
+  everything moves by gravity alone. The paper's contact selection, which
+  steers the stock back onto the law, is not simulated.
 - **Planetary systems** are Newtonian by the paper's carrier rule: a star
   inside a galaxy has no response halo of its own. Orbits run at the
   labelled rate with distances to scale (1 AU = 29 scene units, `P² = a³/M`):
