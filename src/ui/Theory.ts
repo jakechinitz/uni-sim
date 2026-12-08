@@ -102,6 +102,20 @@ const GROUPS: Group[] = [
         note: 'Stars move up and down under the sheet\'s own Newtonian pull, with heights drawn from ρ ∝ sech²(y/z₀) and σ_y² = πGΣz₀, plus the vertical pull of the stock.',
       },
       {
+        what: 'Star brightness and colour', status: 'method',
+        eq: 'L ∝ M^3.5 (piecewise) ,  L = 4πR²σT⁴ ,  colour = blackbody at T',
+        note: 'Each star point is drawn from its own mass: luminosity from the standard mass–luminosity relation, temperature from its radius, colour from a blackbody at that temperature. Stars near the end of their lives are red giants (40 times brighter, about 4300 K); dead low-mass stars are white dwarfs that cool and fade. Standard stellar physics, not from the paper. The soft glow is the same stars\' combined light where they are too small to tell apart, in their luminosity-weighted colour.',
+      },
+      {
+        what: 'Star-formation history', status: 'input',
+        eq: 'SFR ∝ e^{−t/τ} ,  τ = 8 Gyr',
+        note: 'When each star ignites. An assumed declining history, so the galaxy still has young bright stars today as real disk galaxies do. Mass that has not ignited yet gravitates but is dark. Masses follow the Salpeter distribution.',
+      },
+      {
+        what: 'Camera effects', status: 'decor',
+        note: 'Real stars span about ten million in luminosity, so brightness on screen is compressed the way a long exposure compresses it. The blur around each star and the spikes on the brightest are telescope optics, not physics. There is no gas or dust in the model, so none is drawn.',
+      },
+      {
         what: 'Stock as live particles', status: 'method',
         note: '12,000 equal particles in three dimensions, seeded on the response law around the disk with velocities from the Jeans equation, and followed out to 2.5 disk radii (by the shell theorem the stock beyond does not pull on the inside). As in the paper\'s own spherical runs, each component pulls on the other, and the stock on itself, through the enclosed mass about its centre. The stock is drawn as faint cyan points; it emits no light.',
       },

@@ -17,7 +17,7 @@ import { hawkingSolar, scrambling, formatSI } from '../core/Closure';
 import { M_SUN, T_UNIV } from '../util/units';
 import { FFT2D } from '../util/fft';
 import { a as scaleFactor, hubbleRatio, checkpoints } from '../core/Cosmology';
-import { imfSample, mainSeqLifetime, SUPERNOVA_MASS } from '../core/StellarLifecycle';
+import { imfSample, mainSeqLifetime, SUPERNOVA_MASS, msLuminosity, msRadius, effTemp, blackbodyRGB, sfhSample } from '../core/StellarLifecycle';
 
 // Stars in the disk. Gravity is an FFT particle-mesh solve, so cost is linear
 // in this count. Each point still stands for ~10⁷ real solar systems (the
@@ -50,6 +50,18 @@ const G_SIM   = 0.0008;
 // (prototype r_max 29 → 133 over 3000 steps). At 0.012 (ν ≈ 2.3 at the
 // edge) ejecta stay bounded at ~2 R_GAL and come back (r_max 29–41).
 const A0_SIM  = 0.012;
+
+// Camera response: how a star's luminosity L (in L☉) becomes brightness and
+// glow size on screen. Real stars span about ten million in luminosity; this
+// compresses that the way a long exposure does. Display choices, not physics.
+const STAR_GAIN = 0.56, STAR_B_EXP = 0.30, STAR_B_FAINT = 0.12, STAR_B_MIN = 0.26, STAR_B_MAX = 3.6;   // brightness = GAIN · L^EXP (gentler exponent below 1 L☉)
+const STAR_SIZE = 0.125, STAR_S_EXP = 0.15, STAR_S_MIN = 0.09, STAR_S_MAX = 0.34;   // glow diameter, world units
+const STAR_SPIKE_FROM = 1.3, STAR_SPIKE_SPAN = 1.2;   // diffraction spikes fade in above this brightness
+// Late evolution. A red giant is taken at GIANT_GAIN times its main-sequence
+// luminosity with a ~4300 K surface; a white dwarf at ~11000 K. Round values.
+const GIANT_GAIN = 40;
+const GIANT_RGB = blackbodyRGB(4300);
+const WD_RGB = blackbodyRGB(11000);
 
 // Retained stock (paper App. O.3), carried as live particles.
 const SG_STOCK_N = 12000;            // stock particles
@@ -93,7 +105,11 @@ function makeBHHalo(scaleHint: number): THREE.Sprite {
 
 interface Star {
   body: Body;
-  baseColor: THREE.Color;
+  baseColor: THREE.Color;   // blackbody colour at its main-sequence temperature (linear RGB)
+  lum: number;              // main-sequence luminosity, L☉
+  temp: number;             // main-sequence effective temperature, K
+  lookB: number;            // on-screen brightness on the main sequence (camera response)
+  lookS: number;            // on-screen glow size on the main sequence, world units
   mass: number;        // M☉ — drives lifetime + death channel
   birth: number;       // cosmic time (Gyr) when this star ignites
   lifetime: number;    // Gyr — main-sequence span, t ∝ M^−2.5
@@ -107,7 +123,10 @@ interface Star {
 export class GalaxyRegime extends Regime {
   private stars: Star[] = [];
   private starGeom: THREE.BufferGeometry;
-  private starMaterial: THREE.PointsMaterial;
+  private starMaterial: THREE.ShaderMaterial;
+  private szAttr!: THREE.BufferAttribute;
+  private lightRGB: [number, number, number] = [1, 0.9, 0.8];   // colour of the galaxy's combined starlight
+  private lightTick = 0;
   private points: THREE.Points;
   private posAttr: THREE.BufferAttribute;
   private colAttr: THREE.BufferAttribute;
@@ -356,8 +375,8 @@ export class GalaxyRegime extends Regime {
     // Self-gravity starlight: the live star distribution, binned on a fine
     // grid and smoothed, drawn as unresolved light under the star points. Its
     // structure (bar, arms, lopsidedness) is the REAL evolving mass
-    // distribution, not artwork. The colour ramp is decorative: dense inner
-    // regions read as warm old-population light, thinner arms as cooler blue.
+    // distribution, not artwork. Its colour is the luminosity-weighted mean
+    // colour of the stars now shining (set in update), the same everywhere.
     this.sgGlowTex = new THREE.DataTexture(this.sgGlowBytes, GLOW_N, GLOW_N, THREE.RedFormat, THREE.UnsignedByteType);
     this.sgGlowTex.magFilter = THREE.LinearFilter;
     this.sgGlowTex.minFilter = THREE.LinearFilter;
@@ -398,10 +417,9 @@ export class GalaxyRegime extends Regime {
           // The star points and the black hole already blaze at the very
           // centre; hold the glow back there.
           b *= mix(0.45, 1.0, smoothstep(0.02, 0.16, r01));
-          vec3 col = mix(edgeColor, midColor, smoothstep(0.06, 0.42, d));
-          col = mix(col, coreColor, smoothstep(0.45, 0.9, d));
+          vec3 col = midColor;
           float edge = 1.0 - smoothstep(0.85, 1.0, r01);
-          gl_FragColor = vec4(col, b * edge * 0.85 * alphaGlobal);
+          gl_FragColor = vec4(col, b * edge * 0.6 * alphaGlobal);
         }
       `
     });
@@ -449,18 +467,10 @@ export class GalaxyRegime extends Regime {
       positions[i * 3 + 1] = y;
       positions[i * 3 + 2] = z;
 
-      // Color by radius (hot blue inner, warm yellow/red outer).
-      // ~6% of stars get an HDR boost (>1.0) so they punch through the
-      // ACES tonemap as bright sparkle — reads as the brightest local
-      // suns, makes the disk feel populated rather than dust-like.
-      const hue = (gr < 4) ? 0.07 + 0.05 * rng() : 0.58 + 0.08 * rng();
-      const sat = 0.5 + 0.3 * rng();
-      const lit = 0.78 + 0.22 * rng();
-      const c = new THREE.Color().setHSL(hue, sat, lit);
-      if (rng() < 0.06) c.multiplyScalar(1.8);
-      colors[i * 3 + 0] = c.r;
-      colors[i * 3 + 1] = c.g;
-      colors[i * 3 + 2] = c.b;
+      // (Four draws kept so the seeded sequence below is unchanged; they used
+      // to pick an arbitrary colour.)
+      rng(); rng(); rng(); rng();
+      const c = new THREE.Color(0, 0, 0);   // filled in from the star's mass below
 
       // Placeholder velocity (overwritten by sgInit()).
       const vCirc = this.circularSpeed(gr);
@@ -475,9 +485,16 @@ export class GalaxyRegime extends Regime {
       // the first 800 Myr so the population doesn't all ignite together
       // (looks like a sequence of supernovas firing as time advances).
       const mass = imfSample(rng);
-      const birth = 0.05 + rng() * 0.8;     // Gyr
+      const birth = sfhSample(rng());       // Gyr, from the star-formation history
+      // Appearance from the mass: luminosity, radius, temperature, colour.
+      const lum = msLuminosity(mass), temp = effTemp(lum, msRadius(mass));
+      const [cr, cg, cb] = blackbodyRGB(temp);
+      c.setRGB(cr, cg, cb);
+      colors[i * 3] = 0; colors[i * 3 + 1] = 0; colors[i * 3 + 2] = 0;
       this.stars.push({
-        body, baseColor: c,
+        body, baseColor: c, lum, temp,
+        lookB: Math.min(STAR_B_MAX, Math.max(STAR_B_MIN, STAR_GAIN * Math.pow(lum, lum < 1 ? STAR_B_FAINT : STAR_B_EXP))),
+        lookS: Math.min(STAR_S_MAX, Math.max(STAR_S_MIN, STAR_SIZE * Math.pow(lum, STAR_S_EXP))),
         mass, birth,
         lifetime: mainSeqLifetime(mass),
         state: 'main',
@@ -492,18 +509,63 @@ export class GalaxyRegime extends Regime {
     this.starGeom.setAttribute('position', this.posAttr);
     this.starGeom.setAttribute('color', this.colAttr);
 
-    this.starMaterial = new THREE.PointsMaterial({
-      // Each point is a whole solar system. Finer size (0.13) paired with the
-      // denser 16,000-star count keeps individual points crisp while the field
-      // reads as a continuous spiral wash. Additive blending + ACES tonemap
-      // composite into a bright wash at zoom-out.
-      size: 0.13, sizeAttenuation: true,
-      vertexColors: true,
-      transparent: true, depthWrite: false, opacity: 1.0,
-      blending: THREE.AdditiveBlending,
-      map: radialGlow(64, '#ffffff', '#ffe0c0', 'rgba(0,0,0,0)')
+    // Per-star size on screen and spike strength (see starLook()).
+    this.szAttr = new THREE.BufferAttribute(new Float32Array(N_STARS * 2), 2).setUsage(THREE.DynamicDrawUsage);
+    this.starGeom.setAttribute('sz', this.szAttr);
+    // Each star is drawn the way a camera records a point of light: a tight
+    // core, a faint halo, and for the brightest ones diffraction spikes. The
+    // colour and brightness come from the star (starLook); the shape of the
+    // blur and the spikes are camera optics, not physics.
+    this.starMaterial = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uViewH: { value: 720 }, uOpacity: { value: 1 } },
+      vertexShader: `
+        attribute vec3 color;
+        attribute vec2 sz;            // x: glow diameter in world units, y: spike strength 0..1
+        uniform float uViewH;
+        varying vec3 vCol;
+        varying float vSpike, vGrow, vFade;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          float px = sz.x * uViewH * 0.5 / max(0.001, -mv.z);
+          // Below about 2 px a star cannot get smaller, so it gets fainter
+          // instead. (Fading gently, not with the area: strictly the light
+          // should fall with the area, but then the dwarfs that make up most
+          // of the galaxy vanish from a wide view.)
+          float minPx = 2.0;
+          vFade = px < minPx ? sqrt(px / minPx) : 1.0;
+          vGrow = 1.0 + 6.0 * sz.y;   // room for the spikes
+          vSpike = sz.y;
+          vCol = color;
+          gl_PointSize = min(max(px, minPx) * vGrow, 256.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uOpacity;
+        varying vec3 vCol;
+        varying float vSpike, vGrow, vFade;
+        void main() {
+          vec2 p = (gl_PointCoord - 0.5) * 2.0 * vGrow;      // in units of the star's glow radius
+          float r2 = dot(p, p);
+          float core = exp(-r2 * 3.5);
+          float halo = 0.10 / (1.0 + r2 * 5.0);
+          vec2 a = abs(p);
+          float spikes = vSpike * 0.30 * (exp(-a.y * 10.0) * exp(-a.x * 0.75) + exp(-a.x * 10.0) * exp(-a.y * 0.75));
+          float edge = 1.0 - smoothstep(0.72, 1.0, max(a.x, a.y) / vGrow);
+          float I = (core + halo + spikes) * edge * vFade * uOpacity;
+          gl_FragColor = vec4(vCol * I, 1.0);
+        }
+      `
     });
     this.points = new THREE.Points(this.starGeom, this.starMaterial);
+    {
+      const size = new THREE.Vector2();
+      this.points.onBeforeRender = (renderer) => {
+        renderer.getDrawingBufferSize(size);
+        (this.starMaterial.uniforms.uViewH as { value: number }).value = size.y;
+      };
+    }
     this.points.userData = { type: 'starcloud' };
     this.scene.add(this.points);
     // Stars are clickable for focus-pin (drill into THIS star's system).
@@ -1401,10 +1463,7 @@ export class GalaxyRegime extends Regime {
     // glint.
     // Floor at 0.62 so the surrounding star field never dims to near-nothing
     // when galaxyAlpha is low (early assembly / freshly-mounted regime).
-    this.starMaterial.opacity = Math.max(0.45 + 0.55 * galaxyAlpha, 0.62);
     // The point cloud and its starlight carry the whole image.
-    this.starMaterial.size = 0.19;
-    this.starMaterial.opacity = 1.0;
     // Central SMBH grows with time (visualised as a slow accretion-disk
     // scale-up). Multiplier 0.85 → 1.15 from the Big Bang to today.
     const smbhGrowth = 0.85 + 0.3 * Math.min(1, tG / T_UNIV);
@@ -1448,7 +1507,10 @@ export class GalaxyRegime extends Regime {
     if (glowOn) {
       if ((this.sgGlowTick++ & 1) === 0) this.sgRefreshGlow(cx, cz);   // every other frame is plenty for unresolved light
       this.sgGlowMesh.position.set(cx, cy - 0.15, cz);
-      (this.sgGlowMat.uniforms.alphaGlobal as { value: number }).value = galaxyAlpha;
+      // Unresolved starlight is strongest when the stars are too small on
+      // screen to tell apart, and gives way to the stars themselves close up.
+      (this.sgGlowMat.uniforms.alphaGlobal as { value: number }).value = galaxyAlpha * (2.3 - 1.7 * Math.min(1, Math.max(0, ctx.zoomIntra)));
+      (this.sgGlowMat.uniforms.midColor as { value: THREE.Color }).value.setRGB(this.lightRGB[0], this.lightRGB[1], this.lightRGB[2]);
     }
     // Push positions + lifecycle-driven colors into the point cloud.
     // Per-star: compute age, redden+brighten as we approach the lifetime,
@@ -1456,6 +1518,7 @@ export class GalaxyRegime extends Regime {
     // (low-mass → white dwarf).
     const arr = this.posAttr.array as Float32Array;
     const col = this.colAttr.array as Float32Array;
+    const szArr = this.szAttr.array as Float32Array;
     const FLASH_DURATION = 0.0008;       // Gyr — supernova visual lasts ~1 Myr
     for (let i = 0; i < this.stars.length; i++) {
       const s = this.stars[i];
@@ -1482,40 +1545,49 @@ export class GalaxyRegime extends Regime {
         s.state = 'main';
       }
 
+      // What the camera records of this star: colour (linear RGB), brightness
+      // B, glow size S (world units) and spike strength. Colour, and the
+      // luminosity behind B and S, are the star's; the mapping from luminosity
+      // to B and S is the camera's response (STAR_GAIN etc.), since a screen
+      // cannot show a ten-million-fold range of brightness directly.
       let r = s.baseColor.r, g = s.baseColor.g, b = s.baseColor.b;
+      let B = s.lookB, S = s.lookS, spike = -1;
       if (age < 0) {
-        // Pre-ignition (unborn)
-        r = g = b = 0;
+        // Not yet ignited: this mass is still gas. It gravitates but is dark.
+        B = 0;
       } else if (s.state === 'main') {
         const frac = age / s.lifetime;
         if (frac < 0.85) {
-          // Main sequence — base color (slight blue dim while young)
-          const young = 1 - 0.15 * (1 - frac / 0.85);
-          r *= young; g *= young; b *= young;
+          // Main sequence: steady luminosity and colour.
         } else if (frac < 1.0) {
-          // Subgiant → giant: redden and brighten
-          const x = (frac - 0.85) / 0.15;        // 0..1
-          r = r * (1 + 0.6 * x) + 0.4 * x;
-          g = g * (1 + 0.2 * x);
-          b = b * (1 - 0.4 * x);
+          // Subgiant → red giant: the star swells, its luminosity climbs to
+          // GIANT_GAIN times the main-sequence value and its surface cools.
+          const x = (frac - 0.85) / 0.15, gain = Math.pow(GIANT_GAIN, x);
+          B = Math.min(STAR_B_MAX, B * Math.pow(gain, STAR_B_EXP)); S = Math.min(STAR_S_MAX, S * Math.pow(gain, STAR_S_EXP));
+          r += (GIANT_RGB[0] - r) * x; g += (GIANT_RGB[1] - g) * x; b += (GIANT_RGB[2] - b) * x;
           if (frac > 0.97) s.state = 'giant';
         } else {
           // Death event begins — spawn an explosion sprite
+          // The death is dated when it happened, not when this galaxy was
+          // first drawn: a star that died gigayears ago is a cooled remnant
+          // now, not a fresh flash.
           s.state = 'dead';
-          s.deathT = tG;
-          this.spawnSNFlare(s, tG);
+          s.deathT = s.birth + s.lifetime;
+          if (tG - s.deathT < FLASH_DURATION) this.spawnSNFlare(s, tG);
         }
       }
       if (s.state === 'giant') {
-        // Late red-giant phase — keep red & bright until death
+        // Red giant until death
         const frac = age / s.lifetime;
-        r = Math.min(1.4, r + 0.5);
-        g = Math.min(0.9, g * 0.6);
-        b = Math.min(0.5, b * 0.4);
+        B = Math.min(STAR_B_MAX, B * Math.pow(GIANT_GAIN, STAR_B_EXP)); S = Math.min(STAR_S_MAX, S * Math.pow(GIANT_GAIN, STAR_S_EXP));
+        r = GIANT_RGB[0]; g = GIANT_RGB[1]; b = GIANT_RGB[2];
         if (frac > 1.0) {
+          // The death is dated when it happened, not when this galaxy was
+          // first drawn: a star that died gigayears ago is a cooled remnant
+          // now, not a fresh flash.
           s.state = 'dead';
-          s.deathT = tG;
-          this.spawnSNFlare(s, tG);
+          s.deathT = s.birth + s.lifetime;
+          if (tG - s.deathT < FLASH_DURATION) this.spawnSNFlare(s, tG);
         }
       }
       if (s.state === 'absorbed') {
@@ -1524,16 +1596,15 @@ export class GalaxyRegime extends Regime {
         const sinceEaten = tG - s.deathT;
         if (sinceEaten < FLASH_DURATION) {
           const flash = 1 - sinceEaten / FLASH_DURATION;
-          r = 1.4 * flash + 0.15; g = 1.0 * flash + 0.10; b = 1.5 * flash + 0.25;
+          r = 1.4 * flash + 0.15; g = 1.0 * flash + 0.10; b = 1.5 * flash + 0.25; B = 1; S = 0.22;
         } else {
-          r = g = b = 0;
+          B = 0;
         }
       }
       if (s.state === 'dead') {
         const sinceDeath = tG - s.deathT;
         if (sinceDeath < FLASH_DURATION) {
-          // Death flash: white-hot for both channels. ACES tone-mapper
-          // turns these HDR values into a clean overexposed dot.
+          // Death flash: white-hot, overexposed.
           const flash = 1 - sinceDeath / FLASH_DURATION;
           if (s.mass >= SUPERNOVA_MASS) {
             r = 3 * flash + 1; g = 3 * flash + 0.6; b = 2 * flash + 0.3;
@@ -1541,25 +1612,43 @@ export class GalaxyRegime extends Regime {
             // Planetary-nebula style softer flare
             r = 1.6 * flash + 0.4; g = 1.4 * flash + 0.3; b = 1.0 * flash + 0.5;
           }
+          B = 1; S = 0.26; spike = flash;
         } else if (s.mass >= SUPERNOVA_MASS) {
           // Massive → core-collapse BH. Spawn once, then make star invisible.
           if (!s.spawnedBH) {
             s.spawnedBH = true;
             this.spawnStellarBHFromSupernova(s);
           }
-          r = g = b = 0;
+          B = 0;
         } else {
-          // Low-mass → cooling white dwarf. Tiny, dim, slightly blue. Capped
-          // faint so old dwarfs read as embers, not bright points.
-          const cooled = Math.exp(-sinceDeath * 0.6);     // fade over Gyr
-          r = Math.min(0.30 * cooled, 0.16);
-          g = Math.min(0.40 * cooled, 0.22);
-          b = Math.min(0.55 * cooled, 0.34);
+          // Low-mass → white dwarf: small, hot and blue-white, cooling and
+          // fading over gigayears.
+          const cooled = Math.exp(-sinceDeath * 0.6);
+          r = WD_RGB[0]; g = WD_RGB[1]; b = WD_RGB[2];
+          B = Math.min(0.30 * cooled, 0.16); S = STAR_S_MIN;
         }
       }
-      col[i * 3 + 0] = r;
-      col[i * 3 + 1] = g;
-      col[i * 3 + 2] = b;
+      col[i * 3 + 0] = r * B;
+      col[i * 3 + 1] = g * B;
+      col[i * 3 + 2] = b * B;
+      szArr[i * 2] = S;
+      szArr[i * 2 + 1] = spike >= 0 ? spike : Math.min(1, Math.max(0, (B - STAR_SPIKE_FROM) / STAR_SPIKE_SPAN));
+    }
+    this.szAttr.needsUpdate = true;
+    // Colour of the galaxy's combined light: each shining star's colour
+    // weighted by its luminosity (giants at GIANT_GAIN times theirs).
+    if ((this.lightTick++ % 30) === 0) {
+      let lr = 0, lg = 0, lb = 0;
+      for (const s of this.stars) {
+        const age = tG - s.birth;
+        if (age < 0 || s.state === 'dead' || s.state === 'absorbed') continue;
+        const giant = s.state === 'giant' || age / s.lifetime > 0.92;
+        const L = giant ? s.lum * GIANT_GAIN : s.lum;
+        if (giant) { lr += L * GIANT_RGB[0]; lg += L * GIANT_RGB[1]; lb += L * GIANT_RGB[2]; }
+        else { lr += L * s.baseColor.r; lg += L * s.baseColor.g; lb += L * s.baseColor.b; }
+      }
+      const m = Math.max(lr, lg, lb);
+      if (m > 0) this.lightRGB = [lr / m, lg / m, lb / m];
     }
     this.posAttr.needsUpdate = true;
     this.colAttr.needsUpdate = true;
@@ -1861,6 +1950,8 @@ export class GalaxyRegime extends Regime {
         title: `Sun · ${spectral}-type · ${stateLabel}`,
         rows: [
           { k: 'M',        v: `${s.mass.toFixed(2)} M☉` },
+          { k: 'L (main seq.)', v: `${s.lum < 0.01 ? s.lum.toExponential(1) : s.lum < 100 ? s.lum.toPrecision(2) : s.lum.toFixed(0)} L☉` },
+          { k: 'T_eff',    v: `${Math.round(s.temp / 10) * 10} K` },
           { k: 't_MS',     v: `${s.lifetime.toExponential(2)} Gyr` },
           { k: 'r (galactic)', v: `${r.toFixed(2)} sim` },
           { k: 'v',        v: `${v.toExponential(2)} sim/s` },
