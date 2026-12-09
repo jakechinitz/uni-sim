@@ -210,6 +210,7 @@ export class GalaxyRegime extends Regime {
   private sgGlowBlur = new Float32Array(GLOW_N * GLOW_N);
   private sgGlowHy = new Float32Array((GLOW_H + 1) * (GLOW_H + 1));   // height sums at the sheet's vertices
   private sgGlowHw = new Float32Array((GLOW_H + 1) * (GLOW_H + 1));   // and their weights
+  private sgGlowHt = new Float32Array((GLOW_H + 1) * (GLOW_H + 1));   // scratch for smoothing
   private telegrapher = new TelegrapherField(2.0, new THREE.Color(0x9ee0ff));
   private manyPasts = new ManyPasts(new THREE.Color(0x9b8dff), 2.5);
   // Supernova flare pool — when a massive star dies it spawns one of
@@ -1303,9 +1304,31 @@ export class GalaxyRegime extends Regime {
         hw[k] += a; hw[k + 1] += b; hw[k + V] += c; hw[k + V + 1] += d;
         hy[k] += a * dy; hy[k + 1] += b * dy; hy[k + V] += c * dy; hy[k + V + 1] += d * dy;
       }
+      // The sheet stands for light from a whole column of stars, so it must be
+      // smooth. Average the heights over a few cells before dividing: with a
+      // single cell, one stray star above the disk drags its corner of the
+      // sheet up into a spike, and the spikes flicker as stars cross cells.
+      const tmp = this.sgGlowHt;
+      for (const f of [hy, hw]) {
+        for (let pass = 0; pass < 5; pass++) {
+          for (let j = 0; j < V; j++) {
+            const r = j * V;
+            for (let i = 0; i < V; i++) tmp[r + i] = 0.25 * f[r + (i > 0 ? i - 1 : i)] + 0.5 * f[r + i] + 0.25 * f[r + (i < H ? i + 1 : i)];
+          }
+          for (let j = 0; j < V; j++) {
+            const up = (j > 0 ? j - 1 : j) * V, mid = j * V, dn = (j < H ? j + 1 : j) * V;
+            for (let i = 0; i < V; i++) f[mid + i] = 0.25 * tmp[up + i] + 0.5 * tmp[mid + i] + 0.25 * tmp[dn + i];
+          }
+        }
+      }
       const pos = this.sgGlowMesh.geometry.attributes.position as THREE.BufferAttribute;
       const arr = pos.array as Float32Array;
-      for (let q = 0; q < V * V; q++) arr[q * 3 + 2] = hy[q] / (hw[q] + 3);   // local z is world height
+      // Thinly populated regions relax to the mean plane, and the sheet eases
+      // toward its new shape over a few refreshes instead of snapping.
+      for (let q = 0; q < V * V; q++) {
+        const target = hy[q] / (hw[q] + 6);                  // local z is world height
+        arr[q * 3 + 2] += (target - arr[q * 3 + 2]) * 0.25;
+      }
       pos.needsUpdate = true;
     }
     for (let pass = 0; pass < 2; pass++) {
