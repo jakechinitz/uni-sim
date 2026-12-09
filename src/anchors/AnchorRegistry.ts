@@ -13,6 +13,7 @@ import { HorizonInformationAnchor } from './HorizonInformation';
 import { CosmologicalActivationAnchor } from './CosmologicalActivation';
 import { TelegrapherWavepacketAnchor } from './TelegrapherWavepacket';
 import { BHMergerAnchor } from './BHMerger';
+import { GalaxyPairAnchor } from './GalaxyPair';
 
 export interface AnchorEntry {
   meta: AnchorMeta;
@@ -22,6 +23,21 @@ export interface AnchorEntry {
 // Ordered by paper-design-review priority (tier 1 first). Each entry
 // is independent — adding another anchor is one import + one entry.
 export const ANCHORS: AnchorEntry[] = [
+  {
+    meta: {
+      id: 'galaxy-pair',
+      title: 'Two galaxies · pull them together',
+      paperRef: 'App. O.3, §15',
+      blurb:
+        'Two galaxies, far enough apart that each barely feels the other. ' +
+        'Each has its own stars and its own retained stock, seeded on the ' +
+        'response law. Drag one by its black hole toward the other (Shift ' +
+        'lifts it) and let go: tides, bridges, tails and the merger follow ' +
+        'from gravity alone.',
+      tier: 1
+    },
+    build: (aspect) => new GalaxyPairAnchor(aspect)
+  },
   {
     meta: {
       id: 'bh-formation',

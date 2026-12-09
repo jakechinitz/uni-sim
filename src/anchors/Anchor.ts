@@ -16,6 +16,7 @@
 
 import * as THREE from 'three';
 import type { QualitySettings } from '../core/Quality';
+import type { DragTarget, HoverInfo } from '../regimes/Regime';
 
 export interface AnchorMeta {
   id: string;            // Stable identifier, used as dropdown value + URL hash
@@ -45,6 +46,12 @@ export abstract class Anchor {
 
   // Per-frame update. dt is sim-seconds (can be negative when rewinding).
   abstract update(ctx: AnchorContext): void;
+
+  // Objects the pointer can grab, for scenes that have any. The App routes
+  // hover, click and drag here while this scene is showing.
+  draggable: THREE.Group | null = null;
+  pick(_hit: THREE.Intersection): DragTarget | null { return null; }
+  hoverInfo(_hit: THREE.Intersection): HoverInfo | null { return null; }
 
   // Reset the anchor to its initial state — wired to the "Restart" button.
   restart(): void {}

@@ -41,6 +41,7 @@ export class App {
   private renderer: THREE.WebGLRenderer;
   private composer: Composer;
   private regimes: RegimeManager;
+  private noHandles = new THREE.Group();   // for scene presets with nothing to grab
   private clock = new Clock();
   private state: SaveData;
   private prevTime = 1; // ensure first frame with time≈0 fires the bang flash
@@ -102,11 +103,12 @@ export class App {
     // to OrbitControls naturally.
     this.drag = new DragController(
       canvas,
-      () => this.regimes.current.scene,
-      () => this.regimes.current.camera,
-      () => this.regimes.current.draggable,
-      (i) => this.regimes.pick(i),
-      (i) => this.regimes.hoverInfo(i)
+      // A scene preset with its own handles takes the pointer while it shows.
+      () => (this.anchors?.current ?? this.regimes.current).scene,
+      () => (this.anchors?.current ?? this.regimes.current).camera,
+      () => this.anchors?.current ? (this.anchors.current.draggable ?? this.noHandles) : this.regimes.current.draggable,
+      (i) => this.anchors?.current ? this.anchors.current.pick(i) : this.regimes.pick(i),
+      (i) => this.anchors?.current ? this.anchors.current.hoverInfo(i) : this.regimes.hoverInfo(i)
     );
     this.drag.onHover = (info, x, y) => updateHoverCard(info, x, y);
     // Click a draggable → pin its hover card AND pin its focus so the
