@@ -58,7 +58,8 @@ const A0_SIM  = 0.012;
 const STAR_GAIN = 0.56, STAR_B_EXP = 0.30, STAR_B_FAINT = 0.12, STAR_B_MIN = 0.26, STAR_B_MAX = 3.6;   // brightness = GAIN · L^EXP (gentler exponent below 1 L☉)
 const STAR_SIZE = 0.125, STAR_S_EXP = 0.15, STAR_S_MIN = 0.09, STAR_S_MAX = 0.34;   // glow diameter, world units
 const STAR_SPIKE_FROM = 1.3, STAR_SPIKE_SPAN = 1.2;
-const CLUSTER_GAIN = 0.30, CLUSTER_SIZE = 0.14;        // young clusters: brightness = GAIN · √(their light / the parcel's old light)   // diffraction spikes fade in above this brightness
+const CLUSTER_GAIN = 0.30, CLUSTER_SIZE = 0.14;
+const STAR_CROWD = 0.35, STAR_CROWD_REF = 20;         // points dim by 1/(1 + CROWD·Σ/REF) in dense regions (Σ in mass per mesh cell; a calm centre is about 15 to 20)        // young clusters: brightness = GAIN · √(their light / the parcel's old light)   // diffraction spikes fade in above this brightness
 // Late evolution. A red giant is taken at GIANT_GAIN times its main-sequence
 // luminosity with a ~4300 K surface; a white dwarf at ~11000 K. Round values.
 const GIANT_GAIN = 40;
@@ -1910,7 +1911,7 @@ export class GalaxyRegime extends Regime {
     // Visual-only shrink applied to every BH mesh so black holes don't swamp
     // the disk. Physics (merger reach, q-shell) derives from mass/rs, not mesh
     // scale, so this is purely cosmetic.
-    const VISUAL_BH_SCALE = 0.35;
+    const VISUAL_BH_SCALE = 0.3325;
     for (const bh of this.bhs) {
       // The central hole is drawn 20 % smaller than the rest so it does not crowd the core.
       bh.mesh.scale.setScalar((bh.isCentral ? 0.8 * smbhGrowth : 1) * VISUAL_BH_SCALE);
@@ -1965,6 +1966,7 @@ export class GalaxyRegime extends Regime {
     const col = this.colAttr.array as Float32Array;
     const szArr = this.szAttr.array as Float32Array;
     const allBright = ctx.allStarsOn;
+    const sigStar = this.sgSigStar;
     const epAge = this.epAge, popL = this.pop.L, popRGB = this.pop.rgb, popN = this.pop.n, popLog0 = this.pop.log0, popStep = this.pop.step;
     const oldRefL = Math.max(this.oldLight[0], this.oldLight[1], this.oldLight[2], 1e-9);   // a parcel's light from its older stars
     const FLASH_DURATION = 0.0008;       // Gyr — supernova visual lasts ~1 Myr
@@ -2100,6 +2102,9 @@ export class GalaxyRegime extends Regime {
         if (age < 0) { r = 0.42; g = 0.46; b = 0.58; }
         B = Math.max(B, 0.85); S = Math.max(S, 0.17);
       }
+      // Crowded fields are exposed down a little, as a camera would be: where
+      // many points overlap near the centre their light adds up to a glare.
+      if (!allBright) B /= 1 + STAR_CROWD * Math.min(3, sigStar[i] / STAR_CROWD_REF);
       col[i * 3 + 0] = r * B;
       col[i * 3 + 1] = g * B;
       col[i * 3 + 2] = b * B;
