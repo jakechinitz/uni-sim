@@ -1911,7 +1911,7 @@ export class GalaxyRegime extends Regime {
     // Visual-only shrink applied to every BH mesh so black holes don't swamp
     // the disk. Physics (merger reach, q-shell) derives from mass/rs, not mesh
     // scale, so this is purely cosmetic.
-    const VISUAL_BH_SCALE = 0.3325;
+    const VISUAL_BH_SCALE = 0.35;
     for (const bh of this.bhs) {
       // The central hole is drawn 20 % smaller than the rest so it does not crowd the core.
       bh.mesh.scale.setScalar((bh.isCentral ? 0.8 * smbhGrowth : 1) * VISUAL_BH_SCALE);
