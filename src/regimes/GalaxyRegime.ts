@@ -80,7 +80,8 @@ const SF_BURST = 0.01;
 const EPISODE_GYR = 3;         // star formation in the last EPISODE_GYR is followed episode by episode
 const HAZE_SIZE = 1.8;         // width of an off-sheet parcel's blob of light, world units
 const HAZE_FROM = 0.6, HAZE_FULL = 1.6;   // heights above the local mid-plane between which a parcel's light leaves the sheet
-const HAZE_GAIN = 0.018;      // brightness of one blob, set to match the sheet at moderate density
+const HAZE_THICK_FROM = 0.40, HAZE_THICK_FULL = 0.85;   // local thickness of the disk over which all its light leaves the sheet (a calm disk is about 0.23)
+const HAZE_GAIN = 0.014;      // brightness of one blob, set to match the sheet at moderate density
 const CLUSTER_RISE_MYR = 3;    // a new cluster is hidden in its birth cloud at first and emerges over about this long
 const CLUSTER_MYR = 300;      // a new cluster stays compact for about this long, then has dispersed
 // Physical scale of the disk, used only to turn simulation time into years
@@ -235,6 +236,9 @@ export class GalaxyRegime extends Regime {
   private sgMidNum = new Float32Array(SG_GN * SG_GN);
   private sgMidDen = new Float32Array(SG_GN * SG_GN);
   private sgMidTmp = new Float32Array(SG_GN * SG_GN);
+  private sgMidSq = new Float32Array(SG_GN * SG_GN);
+  private sgThick = new Float32Array(SG_GN * SG_GN);    // local rms thickness of the stellar sheet
+  private sgThkStar = new Float32Array(N_STARS);        // ... sampled at each star
   private sgAx = new Float64Array(N_STARS);
   private sgAz = new Float64Array(N_STARS);
   private sgAy = new Float64Array(N_STARS);   // vertical
@@ -984,17 +988,17 @@ export class GalaxyRegime extends Regime {
   private sgField(cx: number, cz: number) {
     const N = SG_GN, span = this.sgSpan(), inv = 1 / this.sgCell();
     const ox = cx - span, oz = cz - span, dens = this.sgDens, m = this.sgDiskMass / N_STARS;
-    const hy = this.sgMidNum, cy = this.sgCy;
-    dens.fill(0); hy.fill(0);
+    const hy = this.sgMidNum, h2 = this.sgMidSq, cy = this.sgCy;
+    dens.fill(0); hy.fill(0); h2.fill(0);
     for (const s of this.stars) {
       if (s.state === 'absorbed') continue;
       const fx = (s.body.pos[0] - ox) * inv, fz = (s.body.pos[2] - oz) * inv, y = s.body.pos[1] - cy;
       const i0 = Math.floor(fx), j0 = Math.floor(fz), tx = fx - i0, tz = fz - j0;
       let w: number, q: number;
-      if (i0 >= 0 && i0 < N && j0 >= 0 && j0 < N) { w = m * (1 - tx) * (1 - tz); q = j0 * N + i0; dens[q] += w; hy[q] += w * y; }
-      if (i0 + 1 < N && j0 >= 0 && j0 < N) { w = m * tx * (1 - tz); q = j0 * N + i0 + 1; dens[q] += w; hy[q] += w * y; }
-      if (i0 >= 0 && i0 < N && j0 + 1 < N) { w = m * (1 - tx) * tz; q = (j0 + 1) * N + i0; dens[q] += w; hy[q] += w * y; }
-      if (i0 + 1 < N && j0 + 1 < N) { w = m * tx * tz; q = (j0 + 1) * N + i0 + 1; dens[q] += w; hy[q] += w * y; }
+      if (i0 >= 0 && i0 < N && j0 >= 0 && j0 < N) { w = m * (1 - tx) * (1 - tz); q = j0 * N + i0; dens[q] += w; hy[q] += w * y; h2[q] += w * y * y; }
+      if (i0 + 1 < N && j0 >= 0 && j0 < N) { w = m * tx * (1 - tz); q = j0 * N + i0 + 1; dens[q] += w; hy[q] += w * y; h2[q] += w * y * y; }
+      if (i0 >= 0 && i0 < N && j0 + 1 < N) { w = m * (1 - tx) * tz; q = (j0 + 1) * N + i0; dens[q] += w; hy[q] += w * y; h2[q] += w * y * y; }
+      if (i0 + 1 < N && j0 + 1 < N) { w = m * tx * tz; q = (j0 + 1) * N + i0 + 1; dens[q] += w; hy[q] += w * y; h2[q] += w * y * y; }
     }
     // Local mid-plane of the stellar sheet: the mass-weighted mean height of
     // the stars around each cell (smoothed over about three cells), as an
@@ -1004,7 +1008,7 @@ export class GalaxyRegime extends Regime {
     {
       const den = this.sgMidDen, tmp = this.sgMidTmp, mid = this.sgMid, top = N - 1;
       den.set(dens);
-      for (const f of [hy, den]) {
+      for (const f of [hy, h2, den]) {
         for (let pass = 0; pass < 3; pass++) {
           for (let j = 0; j < N; j++) {
             const r = j * N;
@@ -1017,7 +1021,12 @@ export class GalaxyRegime extends Regime {
         }
       }
       const few = 2 * m;                                     // about two stars' worth of mass
-      for (let q = 0; q < N * N; q++) mid[q] = hy[q] / (den[q] + few);
+      const thick = this.sgThick;
+      for (let q = 0; q < N * N; q++) {
+        mid[q] = hy[q] / (den[q] + few);
+        // local thickness of the sheet: rms height about that mid-plane
+        thick[q] = den[q] > few ? Math.sqrt(Math.max(0, h2[q] / den[q] - mid[q] * mid[q])) : 0;
+      }
     }
     // Convolve with the softened point-mass kernel by FFT. The density is
     // zero-padded to SG_PAD² so the periodic transform reproduces the
@@ -1192,7 +1201,7 @@ export class GalaxyRegime extends Regime {
     const sheet = 2 * Math.PI * G_SIM * inv * inv, invZ0 = 1 / SG_Z0;
     const st = this.stCum, B = SG_STOCK_BINS, kS = B / SG_STOCK_RMAX, e2 = SG_STOCK_SOFT2;
     const Sx = this.sgSx, Sy = this.sgSy, Sz = this.sgSz;
-    const sigStar = this.sgSigStar, offPlane = this.sgOff; let sigMax = 0;
+    const sigStar = this.sgSigStar, offPlane = this.sgOff, thkStar = this.sgThkStar, thickG = this.sgThick; let sigMax = 0;
     for (let i = 0; i < stars.length; i++) {
       const s = stars[i];
       if (s.state === 'absorbed') { ax[i] = 0; az[i] = 0; ay[i] = 0; continue; }
@@ -1212,6 +1221,7 @@ export class GalaxyRegime extends Regime {
       const ym = inGrid ? midH[ja + ia] * w00 + midH[ja + ib] * w10 + midH[jb + ia] * w01 + midH[jb + ib] * w11 : 0;
       sigStar[i] = sig; if (sig > sigMax) sigMax = sig;
       offPlane[i] = yc - ym;
+      thkStar[i] = inGrid ? thickG[ja + ia] * w00 + thickG[ja + ib] * w10 + thickG[jb + ia] * w01 + thickG[jb + ib] * w11 : 0;
       // softened central mass
       const BX = p[0] - bx, BZ = p[2] - bz, BY = p[1] - by;
       const q = 1 / Math.sqrt(BX * BX + BZ * BZ + BY * BY + SG_BH_SOFT2), fb = GMbh * q * q * q;
@@ -1976,12 +1986,18 @@ export class GalaxyRegime extends Regime {
     this.szAttr.needsUpdate = true;
     {
       // how far each parcel's light has left the sheet
-      const hzA = this.hzAttr.array as Float32Array, off = this.sgOff, stars = this.stars;
+      // Two reasons a parcel's light leaves the sheet: the parcel itself is
+      // far from the mid-plane, or the disk around it has been stirred thick.
+      // A thick region is not a bright thin plane with a few stars above it;
+      // its light is spread through the whole layer.
+      const hzA = this.hzAttr.array as Float32Array, off = this.sgOff, thk = this.sgThkStar, stars = this.stars;
       for (let i = 0; i < stars.length; i++) {
+        if (stars[i].state === 'absorbed') { hzA[i] = 0; continue; }
         const o = Math.abs(off[i]);
-        if (o <= HAZE_FROM || stars[i].state === 'absorbed') { hzA[i] = 0; continue; }
-        const t = Math.min(1, (o - HAZE_FROM) / (HAZE_FULL - HAZE_FROM));
-        hzA[i] = t * t * (3 - 2 * t);
+        let a = o <= HAZE_FROM ? 0 : Math.min(1, (o - HAZE_FROM) / (HAZE_FULL - HAZE_FROM));
+        const b = thk[i] <= HAZE_THICK_FROM ? 0 : Math.min(1, (thk[i] - HAZE_THICK_FROM) / (HAZE_THICK_FULL - HAZE_THICK_FROM));
+        if (b > a) a = b;
+        hzA[i] = a * a * (3 - 2 * a);
       }
       this.hzAttr.needsUpdate = true;
     }
