@@ -114,7 +114,7 @@ const GROUPS: Group[] = [
       {
         what: 'Where stars form', status: 'input',
         eq: 'Σ_SFR ∝ Σ^1.4 ,  only where Σ_gas > 0.69 κ c_s / (3.36 G)',
-        note: 'Star-formation episodes fire in parcels at a rate that follows the observed Kennicutt–Schmidt law, and only where the gas is dense enough to collapse (the Toomre criterion with the observed threshold, sound speed 6 km/s). The gas is taken as the share of each parcel not yet turned into stars. Each episode turns 1 % of a parcel into a young cluster, drawn as a blue-white point that fades and disperses into the glow over 300 Myr. Episode ages run on the galaxy\'s own dynamical clock (one time unit is about 1.5 Myr for a Milky-Way-sized disk), which at Myr/s runs faster than the cosmic clock shown in the readout.',
+        note: 'Star-formation episodes fire in parcels at a rate that follows the observed Kennicutt–Schmidt law, and only where the gas is dense enough to collapse (the Toomre criterion with the observed threshold, sound speed 6 km/s). The gas is taken as the share of each parcel not yet turned into stars. Each episode turns 1 % of a parcel into a young cluster, drawn as a blue-white point that fades and disperses into the glow over 300 Myr. A new cluster emerges from its birth cloud over its first 3 Myr. Clusters age on the cosmic clock shown in the readout; if that clock runs faster than the disk can be stepped, they follow the disk\'s own clock instead (one time unit is about 1.5 Myr for a Milky-Way-sized disk).',
       },
       {
         what: 'Star-formation history', status: 'input',

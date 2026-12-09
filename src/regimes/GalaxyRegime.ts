@@ -78,6 +78,7 @@ const SF_ALPHA = 0.69;
 const SF_SOUND_KMS = 6;
 const SF_BURST = 0.01;
 const EPISODE_GYR = 3;         // star formation in the last EPISODE_GYR is followed episode by episode
+const CLUSTER_RISE_MYR = 3;    // a new cluster is hidden in its birth cloud at first and emerges over about this long
 const CLUSTER_MYR = 300;      // a new cluster stays compact for about this long, then has dispersed
 // Physical scale of the disk, used only to turn simulation time into years
 // for the ages of those episodes: a Milky-Way-like size and rotation speed.
@@ -153,6 +154,7 @@ export class GalaxyRegime extends Regime {
   private sgSigMax = 0;
   private myrPerUnit = 1.4;                               // Myr per simulation time unit (set at seeding)
   private sfCarry = 0;
+  private cosmicDtMyr = 0;                                // cosmic time advanced this frame, Myr
   private vFlat = 0.35;                                   // flat rotation speed, sim units (set at seeding)
   private vcTab: Float32Array = new Float32Array(1).fill(0.35);   // rotation curve v_c(R), set at seeding
   private tNow = 13.7;                                    // cosmic time of the current frame, Gyr
@@ -1600,7 +1602,11 @@ export class GalaxyRegime extends Regime {
         v[0] += h * ax[i]; v[1] += h * ay[i]; v[2] += h * az[i];
       }
       for (let q = 0; q < NS; q++) V[q] += h * A[q];
-      this.sgStarFormation(dt * this.myrPerUnit);
+      // Clusters age on the cosmic clock shown in the readout, so at Myr/s a
+      // cluster ages one million years a second. Only when that clock runs
+      // faster than the disk can be stepped do they fall back to the disk's
+      // own clock.
+      this.sgStarFormation(Math.min(dt * this.myrPerUnit, this.cosmicDtMyr));
       // Small black holes: test bodies in the same field (kick, then drift).
       for (const bh of this.bhs) {
         const b = bh.body;
@@ -1667,6 +1673,7 @@ export class GalaxyRegime extends Regime {
     // each chip preset produces a visibly distinct orbital advance,
     // capped at 200 sim_sec/wall_sec for stability + perf.
     const visPerWall = visualRatePerWall(ctx.rate);
+    this.cosmicDtMyr = Math.abs(ctx.rate) * ctx.dtWall / 3.156e13;   // ctx.rate is seconds of cosmic time per wall second
     const visDt = visPerWall * ctx.dtWall * Math.sign(ctx.rate || 1);
     this.time += visDt;
     this.wallTime += ctx.dtWall;
@@ -1866,7 +1873,8 @@ export class GalaxyRegime extends Regime {
       const epA = epAge[i];
       if (epA < CLUSTER_MYR && s.state !== 'absorbed') {
         const f = Math.min(popN - 1.001, Math.max(0, (Math.log10(Math.max(epA, 1) / 1000) - popLog0) / popStep)), k = f | 0, t = f - k;
-        const ratio = SF_BURST * (popL[k] + (popL[k + 1] - popL[k]) * t) / oldRefL * (1 - epA / CLUSTER_MYR);
+        // (it emerges from its birth cloud over the first CLUSTER_RISE_MYR)
+        const ratio = SF_BURST * (popL[k] + (popL[k + 1] - popL[k]) * t) / oldRefL * (1 - epA / CLUSTER_MYR) * Math.min(1, epA / CLUSTER_RISE_MYR);
         const Bc = Math.min(STAR_B_MAX, CLUSTER_GAIN * Math.sqrt(ratio));
         if (Bc > B) {
           B = Bc; S = Math.min(STAR_S_MAX, Math.max(S, CLUSTER_SIZE * Math.pow(Math.max(ratio, 0.05), 0.15)));
