@@ -161,6 +161,8 @@ export class GalaxyRegime extends Regime {
   private hazeMat!: THREE.ShaderMaterial;
   private myrPerUnit = 1.4;                               // Myr per simulation time unit (set at seeding)
   private sfCarry = 0;
+  private a0Seed = A0_SIM;                                // a₀ at the epoch the disk was last seeded
+  private scrubUntil = 0;                                 // wall time at which a time-slider drag counts as finished
   private cosmicDtMyr = 0;                                // cosmic time advanced this frame, Myr
   private vFlat = 0.35;                                   // flat rotation speed, sim units (set at seeding)
   private vcTab: Float32Array = new Float32Array(1).fill(0.35);   // rotation curve v_c(R), set at seeding
@@ -1260,6 +1262,7 @@ export class GalaxyRegime extends Regime {
   // exponential disk of stars, and the stock at the response law around it.
   private sgInit(cx: number, cy: number, cz: number) {
     const Q = this.sgQv;
+    this.a0Seed = this.a0Eff;
     if (!this.sgKhatRe) this.sgBuildKernel();
     for (const s of this.stars) {
       // Sample p(r) ∝ r·e^(−r/Rd) — the TRUE 2D exponential disk. (The old
@@ -1742,14 +1745,23 @@ export class GalaxyRegime extends Regime {
     // tracks SMBH growth.
     const tG = ctx.time;          // Gyr
     // Epoch-dependent acceleration scale, a₀(z) = ε c H(z). Held at its value
-    // at z = 8 before galaxies exist. A jump of more than ~15 % in one frame
-    // is a time scrub, not evolution: the disk is then re-seeded in
-    // equilibrium at the new epoch instead of being left to ring.
+    // at z = 8 before galaxies exist. It enters when the disk and its stock
+    // are seeded; after a time scrub to a different epoch they are re-seeded
+    // in equilibrium there.
     {
       const aNow = Math.max(scaleFactor(tG), 1 / (1 + checkpoints.Z_GALAXIES));
       const a0New = A0_SIM * hubbleRatio(aNow);
-      if (this.sgActive && Math.abs(Math.log(a0New / this.a0Eff)) > 0.15) this.sgReseed = true;
+      // A frame-to-frame jump means the time slider is being dragged. The disk
+      // is NOT rebuilt on every step of that drag (it used to be, which froze
+      // the frame and reshuffled every star each time). It is rebuilt once,
+      // shortly after the dragging stops, and only if the epoch has moved far
+      // enough from the one it was seeded at to matter.
+      if (this.sgActive && Math.abs(Math.log(a0New / this.a0Eff)) > 0.02) this.scrubUntil = this.wallTime + 0.4;
       this.a0Eff = a0New;
+      if (this.scrubUntil > 0 && this.wallTime >= this.scrubUntil) {
+        this.scrubUntil = 0;
+        if (Math.abs(Math.log(a0New / this.a0Seed)) > 0.15) this.sgReseed = true;
+      }
     }
     const galaxyAlpha = Math.min(1, Math.max(0, (tG - 0.1) / 2.0));
     // Bumped baseline from 0.15 — at low galaxyAlpha (early in cosmic time
