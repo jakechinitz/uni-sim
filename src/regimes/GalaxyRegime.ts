@@ -1550,6 +1550,36 @@ export class GalaxyRegime extends Regime {
   // Refresh the starlight texture: bin the stars (CIC) on the fine glow
   // grid, smooth with two separable [1 2 1] passes (visual only — forces are
   // untouched), then tone-map into bytes. ~50k ops per frame.
+  // Every parcel holds the same mix of older stars: everything formed more
+  // than EPISODE_GYR ago, weighted by the star-formation history. (Formation
+  // since then is carried by the episodes, so nothing is counted twice.)
+  // Needed by the glow AND by the brightness of young clusters, so it is kept
+  // up to date whether or not the glow is being drawn.
+  private refreshOldLight() {
+    const tG = this.tNow;
+    if (Math.abs(tG - this.oldLightT) <= 0.02) return;       // changes slowly: refresh every 20 Myr
+    const pop = this.pop, old = this.oldLight;
+    old[0] = 0; old[1] = 0; old[2] = 0;
+    for (let a = EPISODE_GYR + 0.05; a < tG; a += 0.1) {
+      const f = Math.min(pop.n - 1.001, Math.max(0, (Math.log10(a) - pop.log0) / pop.step)), k = f | 0, t = f - k;
+      const L = (pop.L[k] + (pop.L[k + 1] - pop.L[k]) * t) * 0.1 * sfhRate(tG - a);
+      old[0] += L * (pop.rgb[k * 3] + (pop.rgb[k * 3 + 3] - pop.rgb[k * 3]) * t);
+      old[1] += L * (pop.rgb[k * 3 + 1] + (pop.rgb[k * 3 + 4] - pop.rgb[k * 3 + 1]) * t);
+      old[2] += L * (pop.rgb[k * 3 + 2] + (pop.rgb[k * 3 + 5] - pop.rgb[k * 3 + 2]) * t);
+    }
+    this.oldLightT = tG;
+  }
+
+  // Reference brightness for exposure: a parcel's light from its older stars,
+  // but never less than half that of a 9 Gyr population. Early on there are
+  // no older stars yet, and dividing by their (zero) light made every young
+  // cluster and the whole glow blow out to white.
+  private oldRef(): number {
+    const pop = this.pop, f = Math.min(pop.n - 1.001, (Math.log10(9) - pop.log0) / pop.step), k = f | 0;
+    const floor = 0.5 * (pop.L[k] + (pop.L[k + 1] - pop.L[k]) * (f - k));
+    return Math.max(this.oldLight[0], this.oldLight[1], this.oldLight[2], floor);
+  }
+
   private sgRefreshGlow(cx: number, cz: number) {
     const N = GLOW_N, span = this.sgSpan(), inv = N / (2 * span);
     const ox = cx - span, oz = cz - span;
@@ -1564,14 +1594,7 @@ export class GalaxyRegime extends Regime {
       o[at + 1] += L * (pop.rgb[k * 3 + 1] + (pop.rgb[k * 3 + 4] - pop.rgb[k * 3 + 1]) * t);
       o[at + 2] += L * (pop.rgb[k * 3 + 2] + (pop.rgb[k * 3 + 5] - pop.rgb[k * 3 + 2]) * t);
     };
-    // Every parcel holds the same mix of older stars: everything formed more
-    // than EPISODE_GYR ago, weighted by the star-formation history. (Formation
-    // since then is carried by the episodes, so nothing is counted twice.)
-    if (Math.abs(tG - this.oldLightT) > 0.02) {              // changes slowly: refresh every 20 Myr
-      old[0] = 0; old[1] = 0; old[2] = 0;
-      for (let a = EPISODE_GYR + 0.05; a < tG; a += 0.1) popAt(a, 0.1 * sfhRate(tG - a), old, 0);
-      this.oldLightT = tG;
-    }
+    this.refreshOldLight();
     // The diffuse light of each parcel: its old population, plus the share of
     // a recent episode's light that has already dispersed. A new cluster is
     // compact and is drawn as a point (see update); over CLUSTER_MYR it
@@ -1702,7 +1725,7 @@ export class GalaxyRegime extends Regime {
     // Exposure. Set so a patch of old disk looks as it did when the glow was
     // drawn from star counts; young populations then stand out by the amount
     // their light really exceeds it. The curve saturates like film.
-    const oldRef = Math.max(old[0], old[1], old[2], 1e-9);
+    const oldRef = this.oldRef();
     const k = 0.10 * (16000 / N_STARS) / oldRef;
     for (let q = 0; q < N * N; q++) {
       // Compress the brightest channel and scale the others with it, so a
@@ -1968,7 +1991,8 @@ export class GalaxyRegime extends Regime {
     const allBright = ctx.allStarsOn;
     const sigStar = this.sgSigStar;
     const epAge = this.epAge, popL = this.pop.L, popRGB = this.pop.rgb, popN = this.pop.n, popLog0 = this.pop.log0, popStep = this.pop.step;
-    const oldRefL = Math.max(this.oldLight[0], this.oldLight[1], this.oldLight[2], 1e-9);   // a parcel's light from its older stars
+    this.refreshOldLight();
+    const oldRefL = this.oldRef();
     const FLASH_DURATION = 0.0008;       // Gyr — supernova visual lasts ~1 Myr
     for (let i = 0; i < this.stars.length; i++) {
       const s = this.stars[i];
