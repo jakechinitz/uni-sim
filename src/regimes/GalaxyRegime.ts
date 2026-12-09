@@ -383,6 +383,7 @@ export class GalaxyRegime extends Regime {
     this.sgGlowTex.minFilter = THREE.LinearFilter;
     this.sgGlowMat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,   // light is seen from below the disk as well as above
       uniforms: {
         dens:      { value: this.sgGlowTex },
         coreColor: { value: new THREE.Color('#fff0d2') },
