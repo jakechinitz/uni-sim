@@ -134,6 +134,48 @@ const GROUPS: Group[] = [
         note: 'The central black hole is drawn at the centre of the stock, which holds most of the galaxy\'s mass. That is where a heavy body settles, and it makes the hole a handle on the stock. Dragging it carries the stock and leaves the stars behind. That grab is the only thing done by hand, and it is not something a black hole could do. After release nothing is held: stars and stock move by gravity alone. The stars fall toward the stock, the two swing through each other, and the swing dies away as their orbits mix.',
       },
       {
+        what: 'Contact selection of the stock', status: 'given',
+        eq: 'n = g_s/g_b → n* ;  dψ/dr = g_b n*(1+n*) [ln(1+1/n) − x] ;  accept if ⟨ψ⟩ falls',
+        note: 'Appendix O.3, ported from the paper\'s own reference run. Gravity alone does not know the response law; this is what steers the stock onto it. Each stock particle proposes, once per local orbital period, an equal and opposite impulse with its nearest neighbour along the line between them, so momentum and angular momentum are conserved exactly. The impulse is kept only if the two orbits\' time-averaged mismatch ψ goes down, both stay bound, and a finite work register (0.45 V_f² per unit stock mass) can pay the change in kinetic energy. Measured here: the stock\'s pull stays within about 0.01 dex of the law, against 0.03 to 0.07 dex with gravity alone, and returns to 0.011 dex after a hard pull. The rule is centred on the stars and is off while the stock is pulled more than a disk scale length away. Because it reads the current a₀, the stock also follows the slow change of a₀ with epoch.',
+        lean: 'ContactSelection (relative-entropy positivity, H-theorem, pair-impulse conservation, constrained minimiser)',
+      },
+      {
+        what: 'Not yet in the simulation', status: 'open',
+        note: 'The paper\'s contact rule is applied on spherical shells, as in its own runs, although the stars are a disk. The carrier gate that switches the rule off in clusters is not needed for a single galaxy and is not modelled. The paper lists live baryons with live stock as work still to be supplied; this is a first, simplified attempt at it.',
+      },
+      {
+        what: 'Star brightness and colour', status: 'method',
+        eq: 'L ∝ M^3.5 (piecewise) ,  L = 4πR²σT⁴ ,  colour = blackbody at T',
+        note: 'Each star point is drawn from its own mass: luminosity from the standard mass–luminosity relation, temperature from its radius, colour from a blackbody at that temperature. Stars near the end of their lives are red giants (40 times brighter, about 4300 K); dead low-mass stars are white dwarfs that cool and fade. Standard stellar physics, not from the paper.',
+      },
+      {
+        what: 'Light of a stellar population', status: 'method',
+        eq: 'L(t) = ∫ L(m) m^−2.35 dm over stars still alive at age t',
+        note: 'Each particle stands for about two million suns formed together, so the soft glow is computed as the summed light of whole populations: the Salpeter mass distribution, each star at its luminosity and blackbody colour, minus those already dead. A 10 Myr population comes out about 500 times brighter per unit mass than a 10 Gyr one, and blue-white; old ones are dim and warm. No extra fit: it uses only the stellar relations above. The glow is drawn on a sheet that follows the disk\'s mid-plane; where a parcel is thrown well above or below it, or the disk has been stirred thick, the light is drawn at the parcels themselves instead, as wide faint blobs, and taken off the sheet.',
+      },
+      {
+        what: 'Where stars form', status: 'input',
+        eq: 'Σ_SFR ∝ Σ^1.4 ,  only where Σ_gas > 0.69 κ c_s / (3.36 G)',
+        note: 'Star-formation episodes fire in parcels at a rate that follows the observed Kennicutt–Schmidt law, and only where the gas is dense enough to collapse (the Toomre criterion with the observed threshold, sound speed 6 km/s). The gas is taken as the share of each parcel not yet turned into stars. Each episode turns 1 % of a parcel into a young cluster, drawn as a blue-white point that fades and disperses into the glow over 300 Myr. A new cluster emerges from its birth cloud over its first 3 Myr. Clusters age on the cosmic clock shown in the readout; if that clock runs faster than the disk can be stepped, they follow the disk\'s own clock instead (one time unit is about 1.5 Myr for a Milky-Way-sized disk).',
+      },
+      {
+        what: 'Star-formation history', status: 'input',
+        eq: 'SFR ∝ e^{−t/τ} ,  τ = 8 Gyr',
+        note: 'When each star ignites. An assumed declining history, so the galaxy still has young bright stars today as real disk galaxies do. Mass that has not ignited yet gravitates but is dark. Masses follow the Salpeter distribution.',
+      },
+      {
+        what: 'Camera effects', status: 'decor',
+        note: 'Real stars span about ten million in luminosity, so brightness on screen is compressed the way a long exposure compresses it. The blur around each star and the spikes on the brightest are telescope optics, not physics. There is no gas or dust in the model, so none is drawn.',
+      },
+      {
+        what: 'Stock as live particles', status: 'method',
+        note: '12,000 equal particles in three dimensions, seeded on the response law around the disk with velocities from the Jeans equation, and followed out to 2.5 disk radii (by the shell theorem the stock beyond does not pull on the inside). As in the paper\'s own spherical runs, each component pulls on the other, and the stock on itself, through the enclosed mass about its centre. The stock is drawn as faint cyan points; it emits no light.',
+      },
+      {
+        what: 'Pulling the stock away', status: 'decor',
+        note: 'The central black hole is drawn at the centre of the stock, which holds most of the galaxy\'s mass. That is where a heavy body settles, and it makes the hole a handle on the stock. Dragging it carries the stock and leaves the stars behind. That grab is the only thing done by hand, and it is not something a black hole could do. After release nothing is held: stars and stock move by gravity alone. The stars fall toward the stock, the two swing through each other, and the swing dies away as their orbits mix.',
+      },
+      {
         what: 'Not yet in the simulation', status: 'open',
         note: 'The paper\'s contact selection, which steers the stock back onto the response law within about one orbital period, is not simulated. The stock is on the law when the galaxy is seeded and evolves by gravity alone after that, so after a disturbance it settles near the law, not on it. It also does not follow the slow change of a₀ between seedings. The paper lists live baryons with live stock as work still to be supplied; this is a first, simplified attempt.',
       },

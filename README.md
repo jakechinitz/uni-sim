@@ -109,8 +109,11 @@ decorative, or open issue. In short:
   pull is added. Each component pulls on the other through the enclosed mass
   about its centre, as in the paper's spherical runs. The central black hole is kept
   at the stock's centre. Dragging it pulls the stock away from the stars by
-  hand; after release stars and stock move by gravity alone. The paper's contact selection, which
-  steers the stock back onto the law, is not simulated.
+  hand; after release stars and stock move by gravity alone. The paper's
+  contact selection is included, ported from its reference run: pairwise
+  impulses between neighbouring stock particles, kept only when they lower
+  the mismatch with the response law. It holds the stock's pull within about
+  0.01 dex of the law.
   Each star point is drawn from its own mass (mass–luminosity relation,
   blackbody colour). The soft glow is the summed light of whole stellar
   populations by age, computed from the same relations. Star-formation

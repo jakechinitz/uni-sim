@@ -94,6 +94,8 @@ const SG_STOCK_RT = 2.5 * R_GAL;     // the stock is followed out to this radius
 const SG_STOCK_RMAX = 4 * R_GAL;     // extent of the enclosed-mass tables
 const SG_STOCK_BINS = 256;           // radial bins of those tables
 const SG_STOCK_SOFT2 = 0.1;          // softening² of a monopole pull, about one bin width²
+const SG_CONTACT_K = 1;              // contact proposals per stock particle per orbital period (the paper's Milky-Way runs use 1)
+const SG_CONTACT_WORK = 0.45;        // work register per unit stock mass, in V_f² (the paper's galaxy-scaled allowance)
 
 interface BHView {
   mesh: BlackHole;
@@ -219,6 +221,15 @@ export class GalaxyRegime extends Regime {
   private stMass = 0;
   private sgSx = 0; private sgSy = 0; private sgSz = 0;
   private stCum = new Float64Array(SG_STOCK_BINS + 1);
+  // contact selection: shell fields, potential and mismatch, the work register
+  private ctGb = new Float64Array(SG_STOCK_BINS + 1);
+  private ctG = new Float64Array(SG_STOCK_BINS + 1);
+  private ctPhi = new Float64Array(SG_STOCK_BINS + 1);
+  private ctPsi = new Float64Array(SG_STOCK_BINS + 1);
+  private ctDpsi = new Float64Array(SG_STOCK_BINS + 1);
+  private ctSt = new Float64Array(SG_STOCK_BINS + 1);
+  private ctRegister = 0;
+  private ctAccepted = 0;
   private brCum = new Float64Array(SG_STOCK_BINS + 1);
   private holeHeld = false;             // the user is dragging the central hole (and the stock with it)
   private stShow = 0;                   // 0..1, how visible the stock is right now
@@ -1179,6 +1190,112 @@ export class GalaxyRegime extends Regime {
     }
   }
 
+  // ---------------------------- Contact selection ----------------------------
+  // Paper App. O.3, "Selection of the stock equilibrium", ported from the
+  // paper's own reference run (descent3.py, Bose functional). Gravity alone
+  // does not know about the response law; this is what steers the stock onto
+  // it and back onto it after a disturbance.
+  //
+  //   Occupation    n = g_s / g_b on spherical shells; the law is n* = 1/(e^x − 1),
+  //                 x = √(g_b / a₀).
+  //   Mismatch      ψ(r), with dψ/dr = g_b n*(1 + n*) [ln(1 + 1/n) − x], ψ(R_out) = 0:
+  //                 the functional derivative of the cells' Bose free energy.
+  //   Proposals     each stock particle, SG_CONTACT_K times per local orbital
+  //                 period, with its nearest neighbour: an impulse along their
+  //                 separation, equal and opposite, so momentum and angular
+  //                 momentum are conserved exactly.
+  //   Acceptance    only if the two orbits' time-averaged ψ goes down, both
+  //                 stay bound, and the work register can pay the change in
+  //                 kinetic energy.
+  //
+  // The shells are centred on the stars, since the carrier is the baryons. It
+  // runs while the stock is within about a disk scale length of them, and is
+  // off while the two are pulled further apart than that.
+  private sgContacts(dt: number) {
+    const B = SG_STOCK_BINS, dr = SG_STOCK_RMAX / B, st = this.ctSt, br = this.brCum;
+    {
+      // stock enclosed in shells about the stars' centre
+      const P = this.stP, kk = B / SG_STOCK_RMAX, cx = this.sgCx, cy = this.sgCy, cz = this.sgCz, m = this.stMass;
+      st.fill(0);
+      for (let j = 0; j < SG_STOCK_N; j++) {
+        const X = P[j * 3] - cx, Y = P[j * 3 + 1] - cy, Z = P[j * 3 + 2] - cz;
+        st[Math.min(B - 1, (Math.sqrt(X * X + Y * Y + Z * Z) * kk) | 0) + 1] += m;
+      }
+      for (let i = 1; i <= B; i++) st[i] += st[i - 1];
+    }
+    const gb = this.ctGb, gt = this.ctG, Phi = this.ctPhi, psi = this.ctPsi, dps = this.ctDpsi;
+    const a0 = this.a0Eff, Mbh = this.sgBhMass;
+    for (let k = 1; k <= B; k++) {
+      const r = k * dr, r2 = r * r;
+      const b = G_SIM * (br[k] + Mbh * r2 * r / Math.pow(r2 + SG_BH_SOFT2, 1.5)) / r2, s = G_SIM * st[k] / r2;
+      gb[k] = b; gt[k] = b + s;
+      const x = Math.sqrt(b / a0), ns = 1 / Math.expm1(x), n = Math.max(s / Math.max(b, 1e-30), 1e-12);
+      dps[k] = b * ns * (1 + ns) * (Math.log1p(1 / n) - x);
+    }
+    gb[0] = gb[1]; gt[0] = 0; dps[0] = dps[1];
+    Phi[B] = -G_SIM * (br[B] + Mbh + st[B]) / SG_STOCK_RMAX; psi[B] = 0;
+    for (let k = B - 1; k >= 0; k--) {
+      Phi[k] = Phi[k + 1] - 0.5 * (gt[k] + gt[k + 1]) * dr;
+      psi[k] = psi[k + 1] - 0.5 * (dps[k] + dps[k + 1]) * dr;
+    }
+    // ψ averaged over the orbit of energy E and angular momentum L: the time
+    // spent at radius r is ∝ 1/v_r. A near-circular orbit that fits between
+    // two grid nodes takes ψ at its own radius.
+    const vr2Floor = 1e-6;
+    const orbitAvg = (E: number, L2: number, rHere: number): number => {
+      let num = 0, den = 0;
+      for (let k = 1; k < B; k++) {
+        const r = k * dr, v2 = 2 * (E - Phi[k]) - L2 / (r * r);
+        if (v2 > 0) { const w = 1 / Math.sqrt(v2 + vr2Floor); num += psi[k] * w; den += w; }
+      }
+      if (den > 0) return num / den;
+      const f = Math.min(B - 1e-6, rHere / dr), k = f | 0;
+      return psi[k] + (psi[k + 1] - psi[k]) * (f - k);
+    };
+    const phiAt = (r: number) => { const f = r / dr; if (f >= B) return Phi[B] * SG_STOCK_RMAX / r; const k = f | 0; return Phi[k] + (Phi[k + 1] - Phi[k]) * (f - k); };
+    const gAt = (r: number) => { const f = r / dr; if (f >= B) return gt[B] * (SG_STOCK_RMAX / r) ** 2; const k = f | 0; return gt[k] + (gt[k + 1] - gt[k]) * (f - k); };
+
+    const P = this.stP, V = this.stV, N = SG_STOCK_N, m = this.stMass;
+    const Sx = this.sgCx, Sy = this.sgCy, Sz = this.sgCz;        // shell centre: the stars
+    const rate = SG_CONTACT_K * dt / (2 * Math.PI), vMin = this.vFlat / DISK_SPEED_KMS;   // 1 km/s in sim units
+    for (let i = 0; i < N; i++) {
+      const xi = P[i * 3] - Sx, yi = P[i * 3 + 1] - Sy, zi = P[i * 3 + 2] - Sz, ri = Math.sqrt(xi * xi + yi * yi + zi * zi);
+      if (ri < 1e-3 || ri >= SG_STOCK_RMAX) continue;
+      // SG_CONTACT_K proposals per local orbital period, Ω = √(g/r)
+      if (Math.random() >= rate * Math.sqrt(gAt(ri) / ri)) continue;
+      // nearest neighbour
+      let j = -1, best = Infinity;
+      for (let q = 0; q < N; q++) {
+        if (q === i) continue;
+        const ax = P[q * 3] - P[i * 3], ay = P[q * 3 + 1] - P[i * 3 + 1], az = P[q * 3 + 2] - P[i * 3 + 2], d2 = ax * ax + ay * ay + az * az;
+        if (d2 < best) { best = d2; j = q; }
+      }
+      if (j < 0 || best <= 0) continue;
+      const d = Math.sqrt(best);
+      const nx = (P[i * 3] - P[j * 3]) / d, ny = (P[i * 3 + 1] - P[j * 3 + 1]) / d, nz = (P[i * 3 + 2] - P[j * 3 + 2]) / d;
+      const ux = V[i * 3] - V[j * 3], uy = V[i * 3 + 1] - V[j * 3 + 1], uz = V[i * 3 + 2] - V[j * 3 + 2];
+      const w = ux * nx + uy * ny + uz * nz;
+      const dw = this.sgGauss() * (0.3 * Math.sqrt(ux * ux + uy * uy + uz * uz) + vMin);
+      const dK = 0.25 * m * ((w + dw) * (w + dw) - w * w);
+      if (dK > this.ctRegister) continue;                    // the register cannot pay
+      const xj = P[j * 3] - Sx, yj = P[j * 3 + 1] - Sy, zj = P[j * 3 + 2] - Sz, rj = Math.sqrt(xj * xj + yj * yj + zj * zj);
+      const vi0 = V[i * 3], vi1 = V[i * 3 + 1], vi2 = V[i * 3 + 2], vj0 = V[j * 3], vj1 = V[j * 3 + 1], vj2 = V[j * 3 + 2];
+      const wi0 = vi0 + 0.5 * dw * nx, wi1 = vi1 + 0.5 * dw * ny, wi2 = vi2 + 0.5 * dw * nz;
+      const wj0 = vj0 - 0.5 * dw * nx, wj1 = vj1 - 0.5 * dw * ny, wj2 = vj2 - 0.5 * dw * nz;
+      const pi = phiAt(ri), pj = phiAt(rj);
+      const L2 = (x: number, y: number, z: number, a: number, b: number, c: number) => { const lx = y * c - z * b, ly = z * a - x * c, lz = x * b - y * a; return lx * lx + ly * ly + lz * lz; };
+      const Ei2 = 0.5 * (wi0 * wi0 + wi1 * wi1 + wi2 * wi2) + pi, Ej2 = 0.5 * (wj0 * wj0 + wj1 * wj1 + wj2 * wj2) + pj;
+      if (Ei2 >= 0 || Ej2 >= 0) continue;                    // would unbind one of them
+      const Ei = 0.5 * (vi0 * vi0 + vi1 * vi1 + vi2 * vi2) + pi, Ej = 0.5 * (vj0 * vj0 + vj1 * vj1 + vj2 * vj2) + pj;
+      const before = orbitAvg(Ei, L2(xi, yi, zi, vi0, vi1, vi2), ri) + orbitAvg(Ej, L2(xj, yj, zj, vj0, vj1, vj2), rj);
+      const after = orbitAvg(Ei2, L2(xi, yi, zi, wi0, wi1, wi2), ri) + orbitAvg(Ej2, L2(xj, yj, zj, wj0, wj1, wj2), rj);
+      if (!(after < before)) continue;                       // does not lower the mismatch
+      V[i * 3] = wi0; V[i * 3 + 1] = wi1; V[i * 3 + 2] = wi2;
+      V[j * 3] = wj0; V[j * 3 + 1] = wj1; V[j * 3 + 2] = wj2;
+      this.ctRegister -= dK; this.ctAccepted++;
+    }
+  }
+
   // Total acceleration per star. This is the hot loop, so everything is
   // inlined with no per-star allocation.
   //
@@ -1420,6 +1537,10 @@ export class GalaxyRegime extends Regime {
     // Start with the episodes of the last 400 Myr already in place, as if the
     // galaxy had been forming stars at today's rate all along.
     this.epAge.fill(1e9); this.sfCarry = 0; this.oldLightT = -1e9;
+    // Work register for the contacts: SG_CONTACT_WORK · V_f² per unit of stock
+    // mass, with V_f⁴ = G M_b a₀.
+    this.ctRegister = SG_CONTACT_WORK * Math.sqrt(G_SIM * (this.sgDiskMass + this.sgBhMass) * this.a0Eff) * this.stMass * SG_STOCK_N;
+    this.ctAccepted = 0;
     for (let k = 0; k < 40; k++) this.sgStarFormation(10);
     let re = 0, n = 0; for (const s of this.stars) { const X = s.body.pos[0] - cx, Z = s.body.pos[2] - cz; re += X * X + Z * Z; n++; }
     this.sgInitRrms = Math.sqrt(re / Math.max(n, 1));
@@ -1679,6 +1800,8 @@ export class GalaxyRegime extends Regime {
       // faster than the disk can be stepped do they fall back to the disk's
       // own clock.
       this.sgStarFormation(Math.min(dt * this.myrPerUnit, this.cosmicDtMyr));
+      // Contact selection, while the stock is on or near the stars.
+      if (!this.holeHeld && Math.hypot(this.sgSx - this.sgCx, this.sgSy - this.sgCy, this.sgSz - this.sgCz) < this.sgRd) this.sgContacts(dt);
       // Small black holes: test bodies in the same field (kick, then drift).
       for (const bh of this.bhs) {
         const b = bh.body;
