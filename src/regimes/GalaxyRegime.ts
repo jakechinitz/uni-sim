@@ -1575,6 +1575,7 @@ export class GalaxyRegime extends Regime {
     const arr = this.posAttr.array as Float32Array;
     const col = this.colAttr.array as Float32Array;
     const szArr = this.szAttr.array as Float32Array;
+    const allBright = ctx.allStarsOn;
     const FLASH_DURATION = 0.0008;       // Gyr — supernova visual lasts ~1 Myr
     for (let i = 0; i < this.stars.length; i++) {
       const s = this.stars[i];
@@ -1683,6 +1684,13 @@ export class GalaxyRegime extends Regime {
           r = WD_RGB[0]; g = WD_RGB[1]; b = WD_RGB[2];
           B = Math.min(0.30 * cooled, 0.16); S = STAR_S_MIN;
         }
+      }
+      if (allBright && s.state !== 'absorbed' && !(s.state === 'dead' && s.mass >= SUPERNOVA_MASS)) {
+        // "All stars bright": every particle of the disk as a clear point,
+        // whatever its luminosity, so the motion can be followed. Colours
+        // stay true; mass that has not ignited is grey.
+        if (age < 0) { r = 0.42; g = 0.46; b = 0.58; }
+        B = Math.max(B, 0.85); S = Math.max(S, 0.17);
       }
       col[i * 3 + 0] = r * B;
       col[i * 3 + 1] = g * B;

@@ -27,6 +27,7 @@ export interface SaveData {
   toggles: {
     entangle: boolean;
     disk: boolean;
+    allStars?: boolean;     // galaxy: draw every particle bright, to follow the motion
     diskDetail?: boolean;   // legacy (painted disk, removed); tolerated in old saves
     manyPasts: boolean;
     selfGravity?: boolean;  // legacy (the galaxy disk is always self-gravitating now); tolerated in old saves

@@ -549,6 +549,7 @@ export class App {
         edePulse: ede,
         entanglementOn: this.state.toggles.entangle,
         diskOn: this.state.toggles.disk ?? true,
+        allStarsOn: this.state.toggles.allStars ?? false,
         manyPastsOn: (this.state.toggles.manyPasts ?? false) && this.clock.direction === -1 && this.clock.playing,
         dtWall,
         rate: this.clock.speed,

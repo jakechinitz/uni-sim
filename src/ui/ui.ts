@@ -40,6 +40,7 @@ export function bindUI(cb: UICallbacks) {
   const btnNew      = el<HTMLButtonElement>('btn-newseed');
   const togEnt      = el<HTMLInputElement>('toggle-entangle');
   const togDisk     = el<HTMLInputElement>('toggle-disk');
+  const togAll      = el<HTMLInputElement>('toggle-allstars');
   const togMP       = el<HTMLInputElement>('toggle-manypasts');
   const togAF       = el<HTMLInputElement>('toggle-autofocus');
   const qualitySel  = document.getElementById('quality-select') as HTMLSelectElement | null;
@@ -72,6 +73,7 @@ export function bindUI(cb: UICallbacks) {
   // Backfill disk toggle for saves predating it (defensive: undefined → true)
   cb.state.toggles.disk = cb.state.toggles.disk ?? true;
   togDisk.checked   = cb.state.toggles.disk;
+  togAll.checked    = cb.state.toggles.allStars ?? false;
   cb.state.toggles.manyPasts = cb.state.toggles.manyPasts ?? false;
   togMP.checked     = cb.state.toggles.manyPasts;
   cb.state.toggles.autoFocus = cb.state.toggles.autoFocus ?? true;
@@ -154,6 +156,10 @@ export function bindUI(cb: UICallbacks) {
   });
   togDisk.addEventListener('change', () => {
     cb.state.toggles.disk = togDisk.checked;
+    cb.onChange();
+  });
+  togAll.addEventListener('change', () => {
+    cb.state.toggles.allStars = togAll.checked;
     cb.onChange();
   });
   togMP.addEventListener('change', () => {
@@ -250,6 +256,7 @@ export function syncControls(state: SaveData) {
   (el<HTMLInputElement>('slider-speed')).value = String(state.speedExp);
   (el<HTMLInputElement>('toggle-entangle')).checked = state.toggles.entangle;
   (el<HTMLInputElement>('toggle-disk')).checked     = state.toggles.disk ?? true;
+  (el<HTMLInputElement>('toggle-allstars')).checked = state.toggles.allStars ?? false;
   (el<HTMLInputElement>('toggle-manypasts')).checked   = state.toggles.manyPasts ?? false;
   (el<HTMLInputElement>('toggle-autofocus')).checked    = state.toggles.autoFocus ?? true;
   const qualitySel = document.getElementById('quality-select') as HTMLSelectElement | null;

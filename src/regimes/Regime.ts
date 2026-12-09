@@ -18,6 +18,7 @@ export interface RegimeContext {
   edePulse: number;        // 0..1 strength of the Hubble-tension pulse
   entanglementOn: boolean;
   diskOn: boolean;         // galaxy starlight (density glow) toggle
+  allStarsOn: boolean;     // galaxy: draw every particle bright, to follow the motion
   manyPastsOn: boolean;    // §22 ghost-trajectory overlay (visible when rewinding)
   dtWall: number;          // wall-clock seconds since last frame (UI animations)
   rate: number;            // current sim_sec / wall_sec from the speed slider
