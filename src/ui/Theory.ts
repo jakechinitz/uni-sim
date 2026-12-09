@@ -99,7 +99,7 @@ const GROUPS: Group[] = [
       {
         what: 'Vertical motion of the disk', status: 'method',
         eq: 'a_y = −2πGΣ tanh(y/z₀)  (isothermal sheet)',
-        note: 'Stars move up and down under the sheet\'s own Newtonian pull, with heights drawn from ρ ∝ sech²(y/z₀) and σ_y² = πGΣz₀, plus the vertical pull of the stock.',
+        note: 'Stars move up and down under the sheet\'s own Newtonian pull, with heights drawn from ρ ∝ sech²(y/z₀) and σ_y² = πGΣz₀, plus the vertical pull of the stock. The sheet pulls each star toward the local mid-plane, the mean height of the stars within about three grid cells, so the disk can bend: when the stock is lifted the centre rises first and the outer disk follows.',
       },
       {
         what: 'Star brightness and colour', status: 'method',

@@ -189,6 +189,10 @@ export class GalaxyRegime extends Regime {
   private sgDens = new Float32Array(SG_GN * SG_GN);
   private sgFx = new Float32Array(SG_GN * SG_GN);
   private sgFz = new Float32Array(SG_GN * SG_GN);
+  private sgMid = new Float32Array(SG_GN * SG_GN);      // local mid-plane height, relative to sgCy
+  private sgMidNum = new Float32Array(SG_GN * SG_GN);
+  private sgMidDen = new Float32Array(SG_GN * SG_GN);
+  private sgMidTmp = new Float32Array(SG_GN * SG_GN);
   private sgAx = new Float64Array(N_STARS);
   private sgAz = new Float64Array(N_STARS);
   private sgAy = new Float64Array(N_STARS);   // vertical
@@ -887,15 +891,40 @@ export class GalaxyRegime extends Regime {
   private sgField(cx: number, cz: number) {
     const N = SG_GN, span = this.sgSpan(), inv = 1 / this.sgCell();
     const ox = cx - span, oz = cz - span, dens = this.sgDens, m = this.sgDiskMass / N_STARS;
-    dens.fill(0);
+    const hy = this.sgMidNum, cy = this.sgCy;
+    dens.fill(0); hy.fill(0);
     for (const s of this.stars) {
       if (s.state === 'absorbed') continue;
-      const fx = (s.body.pos[0] - ox) * inv, fz = (s.body.pos[2] - oz) * inv;
+      const fx = (s.body.pos[0] - ox) * inv, fz = (s.body.pos[2] - oz) * inv, y = s.body.pos[1] - cy;
       const i0 = Math.floor(fx), j0 = Math.floor(fz), tx = fx - i0, tz = fz - j0;
-      if (i0 >= 0 && i0 < N && j0 >= 0 && j0 < N) dens[j0 * N + i0] += m * (1 - tx) * (1 - tz);
-      if (i0 + 1 < N && j0 >= 0 && j0 < N) dens[j0 * N + i0 + 1] += m * tx * (1 - tz);
-      if (i0 >= 0 && i0 < N && j0 + 1 < N) dens[(j0 + 1) * N + i0] += m * (1 - tx) * tz;
-      if (i0 + 1 < N && j0 + 1 < N) dens[(j0 + 1) * N + i0 + 1] += m * tx * tz;
+      let w: number, q: number;
+      if (i0 >= 0 && i0 < N && j0 >= 0 && j0 < N) { w = m * (1 - tx) * (1 - tz); q = j0 * N + i0; dens[q] += w; hy[q] += w * y; }
+      if (i0 + 1 < N && j0 >= 0 && j0 < N) { w = m * tx * (1 - tz); q = j0 * N + i0 + 1; dens[q] += w; hy[q] += w * y; }
+      if (i0 >= 0 && i0 < N && j0 + 1 < N) { w = m * (1 - tx) * tz; q = (j0 + 1) * N + i0; dens[q] += w; hy[q] += w * y; }
+      if (i0 + 1 < N && j0 + 1 < N) { w = m * tx * tz; q = (j0 + 1) * N + i0 + 1; dens[q] += w; hy[q] += w * y; }
+    }
+    // Local mid-plane of the stellar sheet: the mass-weighted mean height of
+    // the stars around each cell (smoothed over about three cells), as an
+    // offset from the galaxy's mean height. The sheet's vertical pull acts
+    // toward this, so each part of the disk is held to its neighbours and not
+    // to the galaxy-wide average. Thinly populated cells relax to the mean.
+    {
+      const den = this.sgMidDen, tmp = this.sgMidTmp, mid = this.sgMid, top = N - 1;
+      den.set(dens);
+      for (const f of [hy, den]) {
+        for (let pass = 0; pass < 3; pass++) {
+          for (let j = 0; j < N; j++) {
+            const r = j * N;
+            for (let i = 0; i < N; i++) tmp[r + i] = 0.25 * f[r + (i > 0 ? i - 1 : i)] + 0.5 * f[r + i] + 0.25 * f[r + (i < top ? i + 1 : i)];
+          }
+          for (let j = 0; j < N; j++) {
+            const up = (j > 0 ? j - 1 : j) * N, c = j * N, dn = (j < top ? j + 1 : j) * N;
+            for (let i = 0; i < N; i++) f[c + i] = 0.25 * tmp[up + i] + 0.5 * tmp[c + i] + 0.25 * tmp[dn + i];
+          }
+        }
+      }
+      const few = 2 * m;                                     // about two stars' worth of mass
+      for (let q = 0; q < N * N; q++) mid[q] = hy[q] / (den[q] + few);
     }
     // Convolve with the softened point-mass kernel by FFT. The density is
     // zero-padded to SG_PAD² so the periodic transform reproduces the
@@ -1056,7 +1085,7 @@ export class GalaxyRegime extends Regime {
   //                  enclosed-mass pull near the mesh edge.
   //   Stock          monopole of the live stock about its own centre, in 3D.
   //                  This is the whole of the response (see above).
-  //   Vertical       the stellar sheet pulls toward its mid-plane with
+  //   Vertical       the stellar sheet pulls toward its LOCAL mid-plane with
   //                  2πGΣ·tanh(y/z₀) (isothermal sheet), plus the vertical
   //                  parts of the central mass and of the stock.
   private sgComputeAccel(bx: number, bz: number, by: number) {
@@ -1064,7 +1093,7 @@ export class GalaxyRegime extends Regime {
     this.sgField(cx, cz);
     this.sgBx = bx; this.sgBy = by; this.sgBz = bz;
     const stars = this.stars, N = SG_GN, span = this.sgSpan(), inv = 1 / this.sgCell();
-    const ox = cx - span, oz = cz - span, Fx = this.sgFx, Fz = this.sgFz, dens = this.sgDens;
+    const ox = cx - span, oz = cz - span, Fx = this.sgFx, Fz = this.sgFz, dens = this.sgDens, midH = this.sgMid;
     const w0 = 0.78 * span, GMbh = G_SIM * this.sgBhMass, Rd = this.sgRd, Md = this.sgDiskMass, Mbh = this.sgBhMass;
     const ax = this.sgAx, az = this.sgAz, ay = this.sgAy, top = N - 1;
     const sheet = 2 * Math.PI * G_SIM * inv * inv, invZ0 = 1 / SG_Z0;
@@ -1082,14 +1111,16 @@ export class GalaxyRegime extends Regime {
       const w00 = (1 - tx) * (1 - tz), w10 = tx * (1 - tz), w01 = (1 - tx) * tz, w11 = tx * tz;
       let gx = Fx[ja + ia] * w00 + Fx[ja + ib] * w10 + Fx[jb + ia] * w01 + Fx[jb + ib] * w11;
       let gz = Fz[ja + ia] * w00 + Fz[ja + ib] * w10 + Fz[jb + ia] * w01 + Fz[jb + ib] * w11;
-      // surface density of the sheet under the star (zero off the grid)
-      const sig = i0 >= 0 && i0 < top && j0 >= 0 && j0 < top
-        ? dens[ja + ia] * w00 + dens[ja + ib] * w10 + dens[jb + ia] * w01 + dens[jb + ib] * w11 : 0;
+      // surface density of the sheet under the star, and the height of its
+      // local mid-plane (zero off the grid)
+      const inGrid = i0 >= 0 && i0 < top && j0 >= 0 && j0 < top;
+      const sig = inGrid ? dens[ja + ia] * w00 + dens[ja + ib] * w10 + dens[jb + ia] * w01 + dens[jb + ib] * w11 : 0;
+      const ym = inGrid ? midH[ja + ia] * w00 + midH[ja + ib] * w10 + midH[jb + ia] * w01 + midH[jb + ib] * w11 : 0;
       // softened central mass
       const BX = p[0] - bx, BZ = p[2] - bz, BY = p[1] - by;
       const q = 1 / Math.sqrt(BX * BX + BZ * BZ + BY * BY + SG_BH_SOFT2), fb = GMbh * q * q * q;
       gx -= fb * BX; gz -= fb * BZ;
-      let gy = -sheet * sig * Math.tanh(yc * invZ0) - fb * BY;
+      let gy = -sheet * sig * Math.tanh((yc - ym) * invZ0) - fb * BY;
       const r = Math.sqrt(X * X + Z * Z) + 1e-6;
       if (r > w0) {                       // analytic enclosed-mass pull near and beyond the mesh edge
         const x1 = r / Rd, gFar = G_SIM * (Mbh + Md * (1 - (1 + x1) * Math.exp(-x1))) / (r * r);
@@ -1116,9 +1147,10 @@ export class GalaxyRegime extends Regime {
     const N = SG_GN, inv = 1 / this.sgCell(), span = this.sgSpan();
     const fx = (x - cx + span) * inv, fz = (z - cz + span) * inv, i0 = Math.floor(fx), j0 = Math.floor(fz), tx = fx - i0, tz = fz - j0;
     const d = this.sgDens, o = j0 * N + i0;
-    const sig = i0 >= 0 && i0 < N - 1 && j0 >= 0 && j0 < N - 1
-      ? (d[o] * (1 - tx) + d[o + 1] * tx) * (1 - tz) + (d[o + N] * (1 - tx) + d[o + N + 1] * tx) * tz : 0;
-    let gy = -2 * Math.PI * G_SIM * inv * inv * sig * Math.tanh((yy - this.sgCy) / SG_Z0);
+    const inGrid = i0 >= 0 && i0 < N - 1 && j0 >= 0 && j0 < N - 1, mh = this.sgMid;
+    const sig = inGrid ? (d[o] * (1 - tx) + d[o + 1] * tx) * (1 - tz) + (d[o + N] * (1 - tx) + d[o + N + 1] * tx) * tz : 0;
+    const ym = inGrid ? (mh[o] * (1 - tx) + mh[o + 1] * tx) * (1 - tz) + (mh[o + N] * (1 - tx) + mh[o + N + 1] * tx) * tz : 0;
+    let gy = -2 * Math.PI * G_SIM * inv * inv * sig * Math.tanh((yy - this.sgCy - ym) / SG_Z0);
     if (withCentral) {
       const BX = x - this.sgBx, BY = yy - this.sgBy, BZ = z - this.sgBz;
       const q = 1 / Math.sqrt(BX * BX + BY * BY + BZ * BZ + SG_BH_SOFT2);
