@@ -109,7 +109,7 @@ const GROUPS: Group[] = [
       {
         what: 'Light of a stellar population', status: 'method',
         eq: 'L(t) = ∫ L(m) m^−2.35 dm over stars still alive at age t',
-        note: 'Each particle stands for about two million suns formed together, so the soft glow is computed as the summed light of whole populations: the Salpeter mass distribution, each star at its luminosity and blackbody colour, minus those already dead. A 10 Myr population comes out about 500 times brighter per unit mass than a 10 Gyr one, and blue-white; old ones are dim and warm. No extra fit: it uses only the stellar relations above.',
+        note: 'Each particle stands for about two million suns formed together, so the soft glow is computed as the summed light of whole populations: the Salpeter mass distribution, each star at its luminosity and blackbody colour, minus those already dead. A 10 Myr population comes out about 500 times brighter per unit mass than a 10 Gyr one, and blue-white; old ones are dim and warm. No extra fit: it uses only the stellar relations above. The glow is drawn on a sheet that follows the disk\'s mid-plane; a parcel thrown well above or below it is drawn where it is instead, as a wide faint blob, with that light taken off the sheet.',
       },
       {
         what: 'Where stars form', status: 'input',

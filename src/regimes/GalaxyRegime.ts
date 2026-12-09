@@ -78,6 +78,9 @@ const SF_ALPHA = 0.69;
 const SF_SOUND_KMS = 6;
 const SF_BURST = 0.01;
 const EPISODE_GYR = 3;         // star formation in the last EPISODE_GYR is followed episode by episode
+const HAZE_SIZE = 1.8;         // width of an off-sheet parcel's blob of light, world units
+const HAZE_FROM = 0.6, HAZE_FULL = 1.6;   // heights above the local mid-plane between which a parcel's light leaves the sheet
+const HAZE_GAIN = 0.018;      // brightness of one blob, set to match the sheet at moderate density
 const CLUSTER_RISE_MYR = 3;    // a new cluster is hidden in its birth cloud at first and emerges over about this long
 const CLUSTER_MYR = 300;      // a new cluster stays compact for about this long, then has dispersed
 // Physical scale of the disk, used only to turn simulation time into years
@@ -152,6 +155,10 @@ export class GalaxyRegime extends Regime {
   private epAge = new Float32Array(N_STARS).fill(1e9);    // Myr since the parcel's last star-formation episode
   private sgSigStar = new Float32Array(N_STARS);          // surface density under each star (mass per mesh cell)
   private sgSigMax = 0;
+  private sgOff = new Float32Array(N_STARS);              // each star's height above its local mid-plane
+  private hzAttr!: THREE.BufferAttribute;                 // share of each parcel's light drawn off the sheet (0..1)
+  private haze!: THREE.Points;
+  private hazeMat!: THREE.ShaderMaterial;
   private myrPerUnit = 1.4;                               // Myr per simulation time unit (set at seeding)
   private sfCarry = 0;
   private cosmicDtMyr = 0;                                // cosmic time advanced this frame, Myr
@@ -615,6 +622,53 @@ export class GalaxyRegime extends Regime {
     // Adding the Points cloud to the draggable group lets Drag.ts raycast
     // hit individual stars; pick() below resolves intersection.index → star.
     this.draggable.add(this.points);
+
+    // Starlight off the sheet. The soft glow is drawn on a sheet that follows
+    // the disk's mid-plane, which is right while the stars stay near it. A
+    // parcel thrown well above or below the disk takes its light with it: it
+    // is drawn there as a wide, faint blob, and that light is removed from the
+    // sheet. Same population light, just placed where the parcel is.
+    this.hzAttr = new THREE.BufferAttribute(new Float32Array(N_STARS), 1).setUsage(THREE.DynamicDrawUsage);
+    {
+      const hazeGeom = new THREE.BufferGeometry();
+      hazeGeom.setAttribute('position', this.posAttr);
+      hazeGeom.setAttribute('hz', this.hzAttr);
+      this.hazeMat = new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+        uniforms: { uViewH: { value: 720 }, uGain: { value: 0 }, uColor: { value: new THREE.Color(1, 0.8, 0.65) } },
+        vertexShader: `
+          attribute float hz;
+          uniform float uViewH;
+          varying float vI;
+          void main() {
+            if (hz < 0.01) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; vI = 0.0; return; }
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            gl_Position = projectionMatrix * mv;
+            float px = HAZE_SIZE * uViewH * 0.5 / max(0.001, -mv.z);
+            float shown = min(px, 220.0);
+            vI = hz * (px * px) / (shown * shown);     // a clamped blob keeps its total light
+            gl_PointSize = shown;
+          }
+        `.replace('HAZE_SIZE', HAZE_SIZE.toFixed(2)),
+        fragmentShader: `
+          uniform float uGain; uniform vec3 uColor;
+          varying float vI;
+          void main() {
+            vec2 p = (gl_PointCoord - 0.5) * 2.0;
+            float r2 = dot(p, p);
+            if (r2 > 1.0) discard;
+            gl_FragColor = vec4(uColor * (uGain * vI * exp(-r2 * 4.0) * (1.0 - r2)), 1.0);
+          }
+        `
+      });
+      this.haze = new THREE.Points(hazeGeom, this.hazeMat);
+      this.haze.frustumCulled = false;
+      this.haze.visible = false;
+      (this.haze as any).raycast = () => {};   // never intercepts picks
+      const size = new THREE.Vector2();
+      this.haze.onBeforeRender = (renderer) => { renderer.getDrawingBufferSize(size); (this.hazeMat.uniforms.uViewH as { value: number }).value = size.y; };
+      this.scene.add(this.haze);
+    }
 
     // Single "picked star" sprite that flies under the cursor when grabbing a star
     this.picked = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -1136,7 +1190,7 @@ export class GalaxyRegime extends Regime {
     const sheet = 2 * Math.PI * G_SIM * inv * inv, invZ0 = 1 / SG_Z0;
     const st = this.stCum, B = SG_STOCK_BINS, kS = B / SG_STOCK_RMAX, e2 = SG_STOCK_SOFT2;
     const Sx = this.sgSx, Sy = this.sgSy, Sz = this.sgSz;
-    const sigStar = this.sgSigStar; let sigMax = 0;
+    const sigStar = this.sgSigStar, offPlane = this.sgOff; let sigMax = 0;
     for (let i = 0; i < stars.length; i++) {
       const s = stars[i];
       if (s.state === 'absorbed') { ax[i] = 0; az[i] = 0; ay[i] = 0; continue; }
@@ -1155,6 +1209,7 @@ export class GalaxyRegime extends Regime {
       const sig = inGrid ? dens[ja + ia] * w00 + dens[ja + ib] * w10 + dens[jb + ia] * w01 + dens[jb + ib] * w11 : 0;
       const ym = inGrid ? midH[ja + ia] * w00 + midH[ja + ib] * w10 + midH[jb + ia] * w01 + midH[jb + ib] * w11 : 0;
       sigStar[i] = sig; if (sig > sigMax) sigMax = sig;
+      offPlane[i] = yc - ym;
       // softened central mass
       const BX = p[0] - bx, BZ = p[2] - bz, BY = p[1] - by;
       const q = 1 / Math.sqrt(BX * BX + BZ * BZ + BY * BY + SG_BH_SOFT2), fb = GMbh * q * q * q;
@@ -1390,6 +1445,7 @@ export class GalaxyRegime extends Regime {
     // 3 kpc), so that light is laid down on a coarse grid and smoothed over a
     // few units, not left at the parcel's position.
     const Wd = GLOW_W, invW = Wd / (2 * span), wide = this.sgGlowWide, wideT = this.sgGlowWideT;
+    const hz = this.hzAttr.array as Float32Array;
     src.fill(0); wide.fill(0);
     const lit = [0, 0, 0];
     for (let i = 0; i < stars.length; i++) {
@@ -1398,7 +1454,10 @@ export class GalaxyRegime extends Regime {
       const fx = (s.body.pos[0] - ox) * inv - 0.5, fz = (s.body.pos[2] - oz) * inv - 0.5;
       const i0 = Math.floor(fx), j0 = Math.floor(fz);
       if (i0 < 0 || j0 < 0 || i0 >= N - 1 || j0 >= N - 1) continue;
-      lit[0] = old[0]; lit[1] = old[1]; lit[2] = old[2];
+      // A parcel well above or below the disk is drawn where it is (the haze
+      // points), so only the rest of its light goes on the sheet.
+      const onSheet = 1 - hz[i];
+      lit[0] = old[0] * onSheet; lit[1] = old[1] * onSheet; lit[2] = old[2] * onSheet;
       if (ep[i] < EPISODE_GYR * 1000) {
         const gx = (s.body.pos[0] - ox) * invW - 0.5, gz = (s.body.pos[2] - oz) * invW - 0.5, a0 = Math.floor(gx), b0 = Math.floor(gz);
         if (a0 >= 0 && b0 >= 0 && a0 < Wd - 1 && b0 < Wd - 1) {
@@ -1740,12 +1799,18 @@ export class GalaxyRegime extends Regime {
     // on the disk). Honours the starlight toggle.
     const glowOn = this.sgActive && ctx.diskOn && galaxyAlpha > 0.01;
     this.sgGlowMesh.visible = glowOn;
+    this.haze.visible = glowOn;
     if (glowOn) {
       if ((this.sgGlowTick++ & 1) === 0) this.sgRefreshGlow(cx, cz);   // every other frame is plenty for unresolved light
       this.sgGlowMesh.position.set(cx, cy - 0.15, cz);
       // Unresolved starlight is strongest when the stars are too small on
       // screen to tell apart, and gives way to the stars themselves close up.
-      (this.sgGlowMat.uniforms.alphaGlobal as { value: number }).value = galaxyAlpha * (2.3 - 1.7 * Math.min(1, Math.max(0, ctx.zoomIntra)));
+      const glowLevel = galaxyAlpha * (2.3 - 1.7 * Math.min(1, Math.max(0, ctx.zoomIntra)));
+      (this.sgGlowMat.uniforms.alphaGlobal as { value: number }).value = glowLevel;
+      // the off-sheet light, in the same colour and at the same level
+      const o = this.oldLight, om = Math.max(o[0], o[1], o[2], 1e-9);
+      (this.hazeMat.uniforms.uColor as { value: THREE.Color }).value.setRGB(o[0] / om, o[1] / om, o[2] / om);
+      (this.hazeMat.uniforms.uGain as { value: number }).value = HAZE_GAIN * glowLevel;
     }
     // Push positions + lifecycle-driven colors into the point cloud.
     // Per-star: compute age, redden+brighten as we approach the lifetime,
@@ -1897,6 +1962,17 @@ export class GalaxyRegime extends Regime {
       szArr[i * 2 + 1] = spike >= 0 ? spike : Math.min(1, Math.max(0, (B - STAR_SPIKE_FROM) / STAR_SPIKE_SPAN));
     }
     this.szAttr.needsUpdate = true;
+    {
+      // how far each parcel's light has left the sheet
+      const hzA = this.hzAttr.array as Float32Array, off = this.sgOff, stars = this.stars;
+      for (let i = 0; i < stars.length; i++) {
+        const o = Math.abs(off[i]);
+        if (o <= HAZE_FROM || stars[i].state === 'absorbed') { hzA[i] = 0; continue; }
+        const t = Math.min(1, (o - HAZE_FROM) / (HAZE_FULL - HAZE_FROM));
+        hzA[i] = t * t * (3 - 2 * t);
+      }
+      this.hzAttr.needsUpdate = true;
+    }
     this.posAttr.needsUpdate = true;
     this.colAttr.needsUpdate = true;
 
