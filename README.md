@@ -111,6 +111,13 @@ decorative, or open issue. In short:
   at the stock's centre. Dragging it pulls the stock away from the stars by
   hand; after release stars and stock move by gravity alone. The paper's contact selection, which
   steers the stock back onto the law, is not simulated.
+  Each star point is drawn from its own mass (mass–luminosity relation,
+  blackbody colour). The soft glow is the summed light of whole stellar
+  populations by age, computed from the same relations. Star-formation
+  episodes follow the Kennicutt–Schmidt law above the Toomre collapse
+  threshold and appear as blue-white young clusters. These are standard
+  stellar and observational inputs, not from the paper. There is no gas or
+  dust in the model, so none is drawn.
 - **Planetary systems** are Newtonian by the paper's carrier rule: a star
   inside a galaxy has no response halo of its own. Orbits run at the
   labelled rate with distances to scale (1 AU = 29 scene units, `P² = a³/M`):

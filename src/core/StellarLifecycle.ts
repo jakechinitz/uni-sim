@@ -73,3 +73,72 @@ export function sfhSample(u: number): number {
   const a = Math.exp(-SFH_START / SFH_TAU), b = Math.exp(-SFH_END / SFH_TAU);
   return -SFH_TAU * Math.log(a - u * (a - b));
 }
+
+/** Fraction of all stars formed per Gyr at cosmic time t (the same history sfhSample draws from). */
+export function sfhRate(tGyr: number): number {
+  if (tGyr < SFH_START || tGyr > SFH_END) return 0;
+  return Math.exp(-tGyr / SFH_TAU) / (SFH_TAU * (Math.exp(-SFH_START / SFH_TAU) - Math.exp(-SFH_END / SFH_TAU)));
+}
+
+// ---------------------------------------------------------------------------
+// Light of a whole stellar population, by age.
+//
+// A simulation particle stands for millions of stars formed together, so the
+// light it gives off is the sum over all of them: the Salpeter mass
+// distribution, each star at its luminosity and blackbody colour, with every
+// star whose lifetime is shorter than the age removed and those in their last
+// 15 % of life counted as red giants. This uses only the relations above; no
+// extra fit. A young population is bright and blue because its massive stars
+// are still alive; it fades and reddens as they die.
+
+export interface PopulationLight {
+  /** log10(age / Gyr) of the first entry, and the step between entries. */
+  log0: number; step: number; n: number;
+  /** Luminosity per unit of mass formed (L☉ / M☉), and the colour (linear RGB, largest channel 1). */
+  L: Float32Array; rgb: Float32Array;
+}
+
+export function buildPopulationLight(giantGain: number, giantRGB: [number, number, number], mMin = 0.15, mMax = 50): PopulationLight {
+  const log0 = -3, step = 0.1, n = 45;                       // 1 Myr … 25 Gyr
+  const L = new Float32Array(n), rgb = new Float32Array(n * 3);
+  const NM = 400, dln = Math.log(mMax / mMin) / NM;
+  // per-mass quantities, once
+  const ms = new Float64Array(NM), wN = new Float64Array(NM), lum = new Float64Array(NM), life = new Float64Array(NM), col = new Float64Array(NM * 3);
+  let massFormed = 0;
+  for (let k = 0; k < NM; k++) {
+    const m = mMin * Math.exp((k + 0.5) * dln);
+    ms[k] = m; wN[k] = Math.pow(m, -1.35) * dln;             // dN = m^-2.35 dm
+    lum[k] = msLuminosity(m); life[k] = mainSeqLifetime(m);
+    const c = blackbodyRGB(effTemp(lum[k], msRadius(m)));
+    col[k * 3] = c[0]; col[k * 3 + 1] = c[1]; col[k * 3 + 2] = c[2];
+    massFormed += m * wN[k];
+  }
+  for (let a = 0; a < n; a++) {
+    const t = Math.pow(10, log0 + a * step);
+    let sl = 0, sr = 0, sg = 0, sb = 0;
+    for (let k = 0; k < NM; k++) {
+      const frac = t / life[k];
+      if (frac >= 1) continue;                               // already dead
+      let l = lum[k], r = col[k * 3], g = col[k * 3 + 1], b = col[k * 3 + 2];
+      if (frac > 0.85) {                                     // red-giant phase
+        const x = (frac - 0.85) / 0.15;
+        l *= Math.pow(giantGain, x);
+        r += (giantRGB[0] - r) * x; g += (giantRGB[1] - g) * x; b += (giantRGB[2] - b) * x;
+      }
+      const w = l * wN[k];
+      sl += w; sr += w * r; sg += w * g; sb += w * b;
+    }
+    L[a] = sl / massFormed;
+    const mx = Math.max(sr, sg, sb, 1e-30);
+    rgb[a * 3] = sr / mx; rgb[a * 3 + 1] = sg / mx; rgb[a * 3 + 2] = sb / mx;
+  }
+  return { log0, step, n, L, rgb };
+}
+
+/** Fraction of the eventual stellar mass not yet formed at cosmic time t: the gas still available. */
+export function sfhUnformed(tGyr: number): number {
+  const a = Math.exp(-SFH_START / SFH_TAU), b = Math.exp(-SFH_END / SFH_TAU);
+  if (tGyr <= SFH_START) return 1;
+  if (tGyr >= SFH_END) return 0;
+  return (Math.exp(-tGyr / SFH_TAU) - b) / (a - b);
+}

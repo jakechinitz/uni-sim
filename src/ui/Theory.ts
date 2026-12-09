@@ -104,7 +104,17 @@ const GROUPS: Group[] = [
       {
         what: 'Star brightness and colour', status: 'method',
         eq: 'L ∝ M^3.5 (piecewise) ,  L = 4πR²σT⁴ ,  colour = blackbody at T',
-        note: 'Each star point is drawn from its own mass: luminosity from the standard mass–luminosity relation, temperature from its radius, colour from a blackbody at that temperature. Stars near the end of their lives are red giants (40 times brighter, about 4300 K); dead low-mass stars are white dwarfs that cool and fade. Standard stellar physics, not from the paper. The soft glow is the same stars\' combined light where they are too small to tell apart, in their luminosity-weighted colour.',
+        note: 'Each star point is drawn from its own mass: luminosity from the standard mass–luminosity relation, temperature from its radius, colour from a blackbody at that temperature. Stars near the end of their lives are red giants (40 times brighter, about 4300 K); dead low-mass stars are white dwarfs that cool and fade. Standard stellar physics, not from the paper.',
+      },
+      {
+        what: 'Light of a stellar population', status: 'method',
+        eq: 'L(t) = ∫ L(m) m^−2.35 dm over stars still alive at age t',
+        note: 'Each particle stands for about two million suns formed together, so the soft glow is computed as the summed light of whole populations: the Salpeter mass distribution, each star at its luminosity and blackbody colour, minus those already dead. A 10 Myr population comes out about 500 times brighter per unit mass than a 10 Gyr one, and blue-white; old ones are dim and warm. No extra fit: it uses only the stellar relations above.',
+      },
+      {
+        what: 'Where stars form', status: 'input',
+        eq: 'Σ_SFR ∝ Σ^1.4 ,  only where Σ_gas > 0.69 κ c_s / (3.36 G)',
+        note: 'Star-formation episodes fire in parcels at a rate that follows the observed Kennicutt–Schmidt law, and only where the gas is dense enough to collapse (the Toomre criterion with the observed threshold, sound speed 6 km/s). The gas is taken as the share of each parcel not yet turned into stars. Each episode turns 1 % of a parcel into a young cluster, drawn as a blue-white point that fades and disperses into the glow over 300 Myr. Episode ages run on the galaxy\'s own dynamical clock (one time unit is about 1.5 Myr for a Milky-Way-sized disk), which at Myr/s runs faster than the cosmic clock shown in the readout.',
       },
       {
         what: 'Star-formation history', status: 'input',

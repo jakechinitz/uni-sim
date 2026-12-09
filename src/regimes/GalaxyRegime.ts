@@ -17,7 +17,7 @@ import { hawkingSolar, scrambling, formatSI } from '../core/Closure';
 import { M_SUN, T_UNIV } from '../util/units';
 import { FFT2D } from '../util/fft';
 import { a as scaleFactor, hubbleRatio, checkpoints } from '../core/Cosmology';
-import { imfSample, mainSeqLifetime, SUPERNOVA_MASS, msLuminosity, msRadius, effTemp, blackbodyRGB, sfhSample } from '../core/StellarLifecycle';
+import { imfSample, mainSeqLifetime, SUPERNOVA_MASS, msLuminosity, msRadius, effTemp, blackbodyRGB, sfhSample, sfhRate, sfhUnformed, buildPopulationLight } from '../core/StellarLifecycle';
 
 // Stars in the disk. Gravity is an FFT particle-mesh solve, so cost is linear
 // in this count. Each point still stands for ~10⁷ real solar systems (the
@@ -29,7 +29,8 @@ const N_STARS = 24000;
 // (A2 → ~0.3 with ~98% of stars retained). Knobs trade structure↔stability.
 const SG_GN = 48;             // PM grid resolution (NxN)
 const SG_PAD = 128;           // zero-padded FFT size for the isolated convolution (≥ 2·SG_GN − 1)
-const GLOW_N = 128;           // resolution of the starlight (density-glow) texture
+const GLOW_N = 128;           // resolution of the starlight texture
+const GLOW_W = 32;            // coarse grid for light that has spread out (dispersed young stars)
 const GLOW_H = 48;            // segments of the starlight sheet (its height follows the stars)
 const SG_DISK_MASS = 1500;    // disk self-gravity mass (sim units)
 const SG_BH_MASS = 80;        // light central mass (bar-favoring; SG-only)
@@ -56,12 +57,31 @@ const A0_SIM  = 0.012;
 // compresses that the way a long exposure does. Display choices, not physics.
 const STAR_GAIN = 0.56, STAR_B_EXP = 0.30, STAR_B_FAINT = 0.12, STAR_B_MIN = 0.26, STAR_B_MAX = 3.6;   // brightness = GAIN · L^EXP (gentler exponent below 1 L☉)
 const STAR_SIZE = 0.125, STAR_S_EXP = 0.15, STAR_S_MIN = 0.09, STAR_S_MAX = 0.34;   // glow diameter, world units
-const STAR_SPIKE_FROM = 1.3, STAR_SPIKE_SPAN = 1.2;   // diffraction spikes fade in above this brightness
+const STAR_SPIKE_FROM = 1.3, STAR_SPIKE_SPAN = 1.2;
+const CLUSTER_GAIN = 0.30, CLUSTER_SIZE = 0.14;        // young clusters: brightness = GAIN · √(their light / the parcel's old light)   // diffraction spikes fade in above this brightness
 // Late evolution. A red giant is taken at GIANT_GAIN times its main-sequence
 // luminosity with a ~4300 K surface; a white dwarf at ~11000 K. Round values.
 const GIANT_GAIN = 40;
 const GIANT_RGB = blackbodyRGB(4300);
 const WD_RGB = blackbodyRGB(11000);
+
+// Star formation across the disk. Each particle is a parcel of about two
+// million suns. Episodes of star formation fire in parcels at a rate per area
+// ∝ Σ^1.4 (the observed Kennicutt–Schmidt law), and only where the gas is
+// dense enough to collapse under its own gravity: Σ_gas > α κ c_s / (3.36 G),
+// the Toomre criterion with the observed threshold (Martin & Kennicutt 2001).
+// The gas is taken as the not-yet-formed share of each parcel. An episode
+// turns SF_BURST of a parcel's mass into stars; the total rate follows the
+// star-formation history. Standard observational inputs, not from the paper.
+const SF_KS = 1.4;
+const SF_ALPHA = 0.69;
+const SF_SOUND_KMS = 6;
+const SF_BURST = 0.01;
+const EPISODE_GYR = 3;         // star formation in the last EPISODE_GYR is followed episode by episode
+const CLUSTER_MYR = 300;      // a new cluster stays compact for about this long, then has dispersed
+// Physical scale of the disk, used only to turn simulation time into years
+// for the ages of those episodes: a Milky-Way-like size and rotation speed.
+const DISK_RADIUS_KPC = 15, DISK_SPEED_KMS = 220;
 
 // Retained stock (paper App. O.3), carried as live particles.
 const SG_STOCK_N = 12000;            // stock particles
@@ -125,8 +145,19 @@ export class GalaxyRegime extends Regime {
   private starGeom: THREE.BufferGeometry;
   private starMaterial: THREE.ShaderMaterial;
   private szAttr!: THREE.BufferAttribute;
-  private lightRGB: [number, number, number] = [1, 0.9, 0.8];   // colour of the galaxy's combined starlight
-  private lightTick = 0;
+  // Population light (see StellarLifecycle.buildPopulationLight) and the
+  // star-formation episodes that feed it.
+  private pop = buildPopulationLight(GIANT_GAIN, GIANT_RGB);
+  private epAge = new Float32Array(N_STARS).fill(1e9);    // Myr since the parcel's last star-formation episode
+  private sgSigStar = new Float32Array(N_STARS);          // surface density under each star (mass per mesh cell)
+  private sgSigMax = 0;
+  private myrPerUnit = 1.4;                               // Myr per simulation time unit (set at seeding)
+  private sfCarry = 0;
+  private vFlat = 0.35;                                   // flat rotation speed, sim units (set at seeding)
+  private vcTab: Float32Array = new Float32Array(1).fill(0.35);   // rotation curve v_c(R), set at seeding
+  private tNow = 13.7;                                    // cosmic time of the current frame, Gyr
+  private oldLight = new Float32Array(3);                 // a parcel's light from its older stars (RGB, per unit mass), cached
+  private oldLightT = -1e9;
   private points: THREE.Points;
   private posAttr: THREE.BufferAttribute;
   private colAttr: THREE.BufferAttribute;
@@ -209,9 +240,11 @@ export class GalaxyRegime extends Regime {
   private sgGlowTex!: THREE.DataTexture;
   private sgGlowMesh!: THREE.Mesh;
   private sgGlowMat!: THREE.ShaderMaterial;
-  private sgGlowBytes = new Uint8Array(GLOW_N * GLOW_N);
-  private sgGlowDens = new Float32Array(GLOW_N * GLOW_N);
-  private sgGlowBlur = new Float32Array(GLOW_N * GLOW_N);
+  private sgGlowBytes = new Uint8Array(GLOW_N * GLOW_N * 4);
+  private sgGlowDens = new Float32Array(GLOW_N * GLOW_N * 3);   // light per cell, RGB
+  private sgGlowBlur = new Float32Array(GLOW_N * GLOW_N * 3);
+  private sgGlowWide = new Float32Array(GLOW_W * GLOW_W * 3);
+  private sgGlowWideT = new Float32Array(GLOW_W * GLOW_W * 3);
   private sgGlowHy = new Float32Array((GLOW_H + 1) * (GLOW_H + 1));   // height sums at the sheet's vertices
   private sgGlowHw = new Float32Array((GLOW_H + 1) * (GLOW_H + 1));   // and their weights
   private sgGlowHt = new Float32Array((GLOW_H + 1) * (GLOW_H + 1));   // scratch for smoothing
@@ -379,10 +412,11 @@ export class GalaxyRegime extends Regime {
 
     // Self-gravity starlight: the live star distribution, binned on a fine
     // grid and smoothed, drawn as unresolved light under the star points. Its
-    // structure (bar, arms, lopsidedness) is the REAL evolving mass
-    // distribution, not artwork. Its colour is the luminosity-weighted mean
-    // colour of the stars now shining (set in update), the same everywhere.
-    this.sgGlowTex = new THREE.DataTexture(this.sgGlowBytes, GLOW_N, GLOW_N, THREE.RedFormat, THREE.UnsignedByteType);
+    // structure (bar, arms, lopsidedness) is the REAL evolving distribution,
+    // not artwork. Brightness and colour in each patch are the summed light of
+    // the stellar populations there (sgRefreshGlow): warm where they are old,
+    // blue-white where stars formed recently.
+    this.sgGlowTex = new THREE.DataTexture(this.sgGlowBytes, GLOW_N, GLOW_N, THREE.RGBAFormat, THREE.UnsignedByteType);
     this.sgGlowTex.magFilter = THREE.LinearFilter;
     this.sgGlowTex.minFilter = THREE.LinearFilter;
     this.sgGlowMat = new THREE.ShaderMaterial({
@@ -413,9 +447,10 @@ export class GalaxyRegime extends Regime {
         varying vec2 vUv;
         void main() {
           // 5-tap tent so individual texels never show
-          float d = 0.36 * texture2D(dens, vUv).r
-                  + 0.16 * (texture2D(dens, vUv + vec2(texel, 0.0)).r + texture2D(dens, vUv - vec2(texel, 0.0)).r
-                          + texture2D(dens, vUv + vec2(0.0, texel)).r + texture2D(dens, vUv - vec2(0.0, texel)).r);
+          vec3 c = 0.36 * texture2D(dens, vUv).rgb
+                 + 0.16 * (texture2D(dens, vUv + vec2(texel, 0.0)).rgb + texture2D(dens, vUv - vec2(texel, 0.0)).rgb
+                         + texture2D(dens, vUv + vec2(0.0, texel)).rgb + texture2D(dens, vUv - vec2(0.0, texel)).rgb);
+          float d = max(c.r, max(c.g, c.b));
           float r01 = length(vUv - 0.5) * 2.0;
           // Brightness rises faster than density at the faint end, so the
           // outskirts fall to black instead of forming a flat plate.
@@ -423,7 +458,7 @@ export class GalaxyRegime extends Regime {
           // The star points and the black hole already blaze at the very
           // centre; hold the glow back there.
           b *= mix(0.45, 1.0, smoothstep(0.02, 0.16, r01));
-          vec3 col = midColor;
+          vec3 col = d > 1e-4 ? c / d : vec3(0.0);
           float edge = 1.0 - smoothstep(0.85, 1.0, r01);
           gl_FragColor = vec4(col, b * edge * 0.6 * alphaGlobal);
         }
@@ -1099,6 +1134,7 @@ export class GalaxyRegime extends Regime {
     const sheet = 2 * Math.PI * G_SIM * inv * inv, invZ0 = 1 / SG_Z0;
     const st = this.stCum, B = SG_STOCK_BINS, kS = B / SG_STOCK_RMAX, e2 = SG_STOCK_SOFT2;
     const Sx = this.sgSx, Sy = this.sgSy, Sz = this.sgSz;
+    const sigStar = this.sgSigStar; let sigMax = 0;
     for (let i = 0; i < stars.length; i++) {
       const s = stars[i];
       if (s.state === 'absorbed') { ax[i] = 0; az[i] = 0; ay[i] = 0; continue; }
@@ -1116,6 +1152,7 @@ export class GalaxyRegime extends Regime {
       const inGrid = i0 >= 0 && i0 < top && j0 >= 0 && j0 < top;
       const sig = inGrid ? dens[ja + ia] * w00 + dens[ja + ib] * w10 + dens[jb + ia] * w01 + dens[jb + ib] * w11 : 0;
       const ym = inGrid ? midH[ja + ia] * w00 + midH[ja + ib] * w10 + midH[jb + ia] * w01 + midH[jb + ib] * w11 : 0;
+      sigStar[i] = sig; if (sig > sigMax) sigMax = sig;
       // softened central mass
       const BX = p[0] - bx, BZ = p[2] - bz, BY = p[1] - by;
       const q = 1 / Math.sqrt(BX * BX + BZ * BZ + BY * BY + SG_BH_SOFT2), fb = GMbh * q * q * q;
@@ -1136,6 +1173,7 @@ export class GalaxyRegime extends Regime {
       const qs = 1 / Math.sqrt(r2 + e2), gs = G_SIM * M * qs * qs * qs;
       ax[i] = gx - gs * dx; az[i] = gz - gs * dz; ay[i] = gy - gs * dy;
     }
+    this.sgSigMax = sigMax;
   }
 
   // Field felt by a body that is not a star (the black holes), built the same
@@ -1301,6 +1339,18 @@ export class GalaxyRegime extends Regime {
     this.sgAx.fill(0); this.sgAz.fill(0); this.sgAy.fill(0);
     this.sgComputeAccel(cx, cz, cy);
     this.sgStockAccel();
+    // Simulation time in years: the disk's radius and its flat rotation speed
+    // are taken as Milky-Way-like, which fixes how long one time unit lasts.
+    {
+      const vFlat = vcb[Math.min(NB - 1, Math.round(2 * this.sgRd / R_GAL * NB))];
+      this.vFlat = vFlat; this.vcTab = Float32Array.from(vcb);
+      const kmPerUnit = DISK_RADIUS_KPC / R_GAL * 3.0857e16, kmsPerUnit = DISK_SPEED_KMS / Math.max(vFlat, 1e-3);
+      this.myrPerUnit = kmPerUnit / kmsPerUnit / 3.156e13;
+    }
+    // Start with the episodes of the last 400 Myr already in place, as if the
+    // galaxy had been forming stars at today's rate all along.
+    this.epAge.fill(1e9); this.sfCarry = 0; this.oldLightT = -1e9;
+    for (let k = 0; k < 40; k++) this.sgStarFormation(10);
     let re = 0, n = 0; for (const s of this.stars) { const X = s.body.pos[0] - cx, Z = s.body.pos[2] - cz; re += X * X + Z * Z; n++; }
     this.sgInitRrms = Math.sqrt(re / Math.max(n, 1));
   }
@@ -1312,15 +1362,59 @@ export class GalaxyRegime extends Regime {
     const N = GLOW_N, span = this.sgSpan(), inv = N / (2 * span);
     const ox = cx - span, oz = cz - span;
     const src = this.sgGlowDens, tmp = this.sgGlowBlur, out = this.sgGlowBytes;
-    src.fill(0);
-    for (const s of this.stars) {
+    // Each parcel's light: its old population at its cosmic age, plus, if it
+    // had a star-formation episode, that young population at the episode's age.
+    const pop = this.pop, tG = this.tNow, old = this.oldLight, ep = this.epAge, stars = this.stars;
+    const popAt = (ageGyr: number, scale: number, o: Float32Array | number[], at: number) => {
+      const f = Math.min(pop.n - 1.001, Math.max(0, (Math.log10(Math.max(ageGyr, 1e-3)) - pop.log0) / pop.step));
+      const k = f | 0, t = f - k, L = (pop.L[k] + (pop.L[k + 1] - pop.L[k]) * t) * scale;
+      o[at] += L * (pop.rgb[k * 3] + (pop.rgb[k * 3 + 3] - pop.rgb[k * 3]) * t);
+      o[at + 1] += L * (pop.rgb[k * 3 + 1] + (pop.rgb[k * 3 + 4] - pop.rgb[k * 3 + 1]) * t);
+      o[at + 2] += L * (pop.rgb[k * 3 + 2] + (pop.rgb[k * 3 + 5] - pop.rgb[k * 3 + 2]) * t);
+    };
+    // Every parcel holds the same mix of older stars: everything formed more
+    // than EPISODE_GYR ago, weighted by the star-formation history. (Formation
+    // since then is carried by the episodes, so nothing is counted twice.)
+    if (Math.abs(tG - this.oldLightT) > 0.02) {              // changes slowly: refresh every 20 Myr
+      old[0] = 0; old[1] = 0; old[2] = 0;
+      for (let a = EPISODE_GYR + 0.05; a < tG; a += 0.1) popAt(a, 0.1 * sfhRate(tG - a), old, 0);
+      this.oldLightT = tG;
+    }
+    // The diffuse light of each parcel: its old population, plus the share of
+    // a recent episode's light that has already dispersed. A new cluster is
+    // compact and is drawn as a point (see update); over CLUSTER_MYR it
+    // spreads out and its light moves from the point into this glow. By then
+    // its stars have drifted apart by kiloparsecs (10 km/s for 300 Myr is
+    // 3 kpc), so that light is laid down on a coarse grid and smoothed over a
+    // few units, not left at the parcel's position.
+    const Wd = GLOW_W, invW = Wd / (2 * span), wide = this.sgGlowWide, wideT = this.sgGlowWideT;
+    src.fill(0); wide.fill(0);
+    const lit = [0, 0, 0];
+    for (let i = 0; i < stars.length; i++) {
+      const s = stars[i];
       if (s.state === 'absorbed') continue;
       const fx = (s.body.pos[0] - ox) * inv - 0.5, fz = (s.body.pos[2] - oz) * inv - 0.5;
       const i0 = Math.floor(fx), j0 = Math.floor(fz);
       if (i0 < 0 || j0 < 0 || i0 >= N - 1 || j0 >= N - 1) continue;
-      const tx = fx - i0, tz = fz - j0, k = j0 * N + i0;
-      src[k] += (1 - tx) * (1 - tz); src[k + 1] += tx * (1 - tz);
-      src[k + N] += (1 - tx) * tz;   src[k + N + 1] += tx * tz;
+      lit[0] = old[0]; lit[1] = old[1]; lit[2] = old[2];
+      if (ep[i] < EPISODE_GYR * 1000) {
+        const gx = (s.body.pos[0] - ox) * invW - 0.5, gz = (s.body.pos[2] - oz) * invW - 0.5, a0 = Math.floor(gx), b0 = Math.floor(gz);
+        if (a0 >= 0 && b0 >= 0 && a0 < Wd - 1 && b0 < Wd - 1) {
+          const y = [0, 0, 0];
+          popAt(ep[i] / 1000, SF_BURST * Math.min(1, ep[i] / CLUSTER_MYR), y, 0);
+          const ux = gx - a0, uz = gz - b0, q = (b0 * Wd + a0) * 3;
+          for (let ch = 0; ch < 3; ch++) {
+            wide[q + ch] += (1 - ux) * (1 - uz) * y[ch]; wide[q + 3 + ch] += ux * (1 - uz) * y[ch];
+            wide[q + Wd * 3 + ch] += (1 - ux) * uz * y[ch]; wide[q + Wd * 3 + 3 + ch] += ux * uz * y[ch];
+          }
+        }
+      }
+      const tx = fx - i0, tz = fz - j0, k = (j0 * N + i0) * 3;
+      const a = (1 - tx) * (1 - tz), b = tx * (1 - tz), c = (1 - tx) * tz, d = tx * tz;
+      for (let ch = 0; ch < 3; ch++) {
+        const v = lit[ch];
+        src[k + ch] += a * v; src[k + 3 + ch] += b * v; src[k + N * 3 + ch] += c * v; src[k + N * 3 + 3 + ch] += d * v;
+      }
     }
     // Lay the sheet at the stars' local mean height, so the light stays with
     // them when the disk bends. Sparse regions relax to the mean plane.
@@ -1364,22 +1458,99 @@ export class GalaxyRegime extends Regime {
       }
       pos.needsUpdate = true;
     }
+    // Two smoothing passes ([1 2 1] each way, per colour): this light is the
+    // blend of very many stars.
     for (let pass = 0; pass < 2; pass++) {
+      const W = N * 3;
       for (let j = 0; j < N; j++) {
-        const r = j * N;
+        const r = j * W;
         for (let i = 0; i < N; i++) {
-          tmp[r + i] = 0.25 * src[r + (i > 0 ? i - 1 : i)] + 0.5 * src[r + i] + 0.25 * src[r + (i < N - 1 ? i + 1 : i)];
+          const l = (i > 0 ? i - 1 : i) * 3, c = i * 3, rr = (i < N - 1 ? i + 1 : i) * 3;
+          for (let ch = 0; ch < 3; ch++) tmp[r + c + ch] = 0.25 * src[r + l + ch] + 0.5 * src[r + c + ch] + 0.25 * src[r + rr + ch];
         }
       }
       for (let j = 0; j < N; j++) {
-        const up = (j > 0 ? j - 1 : j) * N, mid = j * N, dn = (j < N - 1 ? j + 1 : j) * N;
-        for (let i = 0; i < N; i++) src[mid + i] = 0.25 * tmp[up + i] + 0.5 * tmp[mid + i] + 0.25 * tmp[dn + i];
+        const up = (j > 0 ? j - 1 : j) * W, mid = j * W, dn = (j < N - 1 ? j + 1 : j) * W;
+        for (let q = 0; q < W; q++) src[mid + q] = 0.25 * tmp[up + q] + 0.5 * tmp[mid + q] + 0.25 * tmp[dn + q];
       }
     }
-    // Normalise to the star count so the look does not depend on N_STARS.
-    const k = 0.10 * (16000 / N_STARS);
-    for (let q = 0; q < N * N; q++) out[q] = (255 * (1 - Math.exp(-k * src[q]))) | 0;
+    // Smooth the spread-out light on its coarse grid and add it in. A fine
+    // cell covers 1/16 of a coarse one.
+    for (let pass = 0; pass < 2; pass++) {
+      const W = Wd * 3;
+      for (let j = 0; j < Wd; j++) {
+        const r = j * W;
+        for (let i = 0; i < Wd; i++) {
+          const l = (i > 0 ? i - 1 : i) * 3, c = i * 3, rr = (i < Wd - 1 ? i + 1 : i) * 3;
+          for (let ch = 0; ch < 3; ch++) wideT[r + c + ch] = 0.25 * wide[r + l + ch] + 0.5 * wide[r + c + ch] + 0.25 * wide[r + rr + ch];
+        }
+      }
+      for (let j = 0; j < Wd; j++) {
+        const up = (j > 0 ? j - 1 : j) * W, mid = j * W, dn = (j < Wd - 1 ? j + 1 : j) * W;
+        for (let q = 0; q < W; q++) wide[mid + q] = 0.25 * wideT[up + q] + 0.5 * wideT[mid + q] + 0.25 * wideT[dn + q];
+      }
+    }
+    {
+      const ratio = N / Wd, share = 1 / (ratio * ratio), top = Wd - 1;
+      for (let j = 0; j < N; j++) {
+        const fz = (j + 0.5) / ratio - 0.5, j0 = Math.max(0, Math.min(top - 1, Math.floor(fz))), tz = Math.min(1, Math.max(0, fz - j0));
+        for (let i = 0; i < N; i++) {
+          const fx = (i + 0.5) / ratio - 0.5, i0 = Math.max(0, Math.min(top - 1, Math.floor(fx))), tx = Math.min(1, Math.max(0, fx - i0));
+          const q = (j0 * Wd + i0) * 3, o = (j * N + i) * 3;
+          for (let ch = 0; ch < 3; ch++) {
+            src[o + ch] += share * ((wide[q + ch] * (1 - tx) + wide[q + 3 + ch] * tx) * (1 - tz) + (wide[q + Wd * 3 + ch] * (1 - tx) + wide[q + Wd * 3 + 3 + ch] * tx) * tz);
+          }
+        }
+      }
+    }
+    // Exposure. Set so a patch of old disk looks as it did when the glow was
+    // drawn from star counts; young populations then stand out by the amount
+    // their light really exceeds it. The curve saturates like film.
+    const oldRef = Math.max(old[0], old[1], old[2], 1e-9);
+    const k = 0.10 * (16000 / N_STARS) / oldRef;
+    for (let q = 0; q < N * N; q++) {
+      // Compress the brightest channel and scale the others with it, so a
+      // bright patch keeps its colour instead of washing out to white.
+      const r = src[q * 3], g = src[q * 3 + 1], b = src[q * 3 + 2], m = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const sc = m > 0 ? 255 * (1 - Math.exp(-k * m)) / m : 0;
+      out[q * 4] = (r * sc) | 0; out[q * 4 + 1] = (g * sc) | 0; out[q * 4 + 2] = (b * sc) | 0; out[q * 4 + 3] = 255;
+    }
     this.sgGlowTex.needsUpdate = true;
+  }
+
+  // Star-formation episodes for this step. The number is set by the star-
+  // formation history at the current epoch; where they fire follows the
+  // Kennicutt–Schmidt law. A parcel's rate is ∝ Σ^(n−1), so the rate per
+  // area is ∝ Σ^n. Ages are counted on the galaxy's own dynamical clock.
+  private sgStarFormation(dtMyr: number) {
+    const ep = this.epAge, n = this.stars.length;
+    for (let i = 0; i < n; i++) ep[i] += dtMyr;
+    const perMyr = N_STARS * sfhRate(this.tNow) / 1000 / SF_BURST;
+    this.sfCarry += perMyr * dtMyr;
+    let count = Math.floor(this.sfCarry); this.sfCarry -= count;
+    // Collapse threshold on the total surface density (mass per mesh cell):
+    // Σ > α κ c_s / (3.36 G f_gas), with κ = √2 v_c / R for the local rotation.
+    const cell = this.sgCell(), fGas = Math.max(sfhUnformed(this.tNow), 1e-3);
+    const thr = SF_ALPHA * Math.SQRT2 * (SF_SOUND_KMS / DISK_SPEED_KMS * this.vFlat) / (3.36 * G_SIM * fGas) * cell * cell;
+    const vc = this.vcTab, NB = vc.length, cx = this.sgCx, cz = this.sgCz;
+    const wMax = Math.pow(Math.max(this.sgSigMax, 1e-9), SF_KS - 1);
+    // The surface density used here is the mesh density smoothed over about
+    // three cells (sgMidDen), so a chance pile-up of two or three particles
+    // in one cell does not count as a dense region.
+    const G = SG_GN, den = this.sgMidDen, invC = 1 / cell, span = this.sgSpan(), top = G - 2;
+    for (; count > 0; count--) {
+      for (let tries = 0; tries < 60; tries++) {
+        const i = (Math.random() * n) | 0, s = this.stars[i];
+        if (s.state === 'absorbed') continue;
+        const X = s.body.pos[0] - cx, Z = s.body.pos[2] - cz, R = Math.hypot(X, Z) + 1e-3;
+        const fx = (X + span) * invC, fz = (Z + span) * invC, i0 = Math.floor(fx), j0 = Math.floor(fz);
+        if (i0 < 0 || j0 < 0 || i0 > top || j0 > top) continue;
+        const tx = fx - i0, tz = fz - j0, o = j0 * G + i0;
+        const sg = (den[o] * (1 - tx) + den[o + 1] * tx) * (1 - tz) + (den[o + G] * (1 - tx) + den[o + G + 1] * tx) * tz;
+        if (sg < thr * vc[Math.min(NB - 1, (R / R_GAL * NB) | 0)] / R) continue;          // stable against collapse here
+        if (Math.random() * wMax <= Math.pow(sg, SF_KS - 1)) { ep[i] = 0; break; }
+      }
+    }
   }
 
   // One leapfrog (KDK) step in three dimensions + health metrics. Stars, stock
@@ -1429,6 +1600,7 @@ export class GalaxyRegime extends Regime {
         v[0] += h * ax[i]; v[1] += h * ay[i]; v[2] += h * az[i];
       }
       for (let q = 0; q < NS; q++) V[q] += h * A[q];
+      this.sgStarFormation(dt * this.myrPerUnit);
       // Small black holes: test bodies in the same field (kick, then drift).
       for (const bh of this.bhs) {
         const b = bh.body;
@@ -1486,6 +1658,7 @@ export class GalaxyRegime extends Regime {
       : Math.abs(ctx.time - this.lastSeenCosmicT);
     this.silentCatchup = cosmicGap > 0.005;
     this.lastSeenCosmicT = ctx.time;
+    this.tNow = ctx.time;
 
     // Visual integration step. Old behaviour clamped dt at 0.06 sim_sec
     // per frame, which meant any speed slider position above ~Day/s
@@ -1566,7 +1739,6 @@ export class GalaxyRegime extends Regime {
       // Unresolved starlight is strongest when the stars are too small on
       // screen to tell apart, and gives way to the stars themselves close up.
       (this.sgGlowMat.uniforms.alphaGlobal as { value: number }).value = galaxyAlpha * (2.3 - 1.7 * Math.min(1, Math.max(0, ctx.zoomIntra)));
-      (this.sgGlowMat.uniforms.midColor as { value: THREE.Color }).value.setRGB(this.lightRGB[0], this.lightRGB[1], this.lightRGB[2]);
     }
     // Push positions + lifecycle-driven colors into the point cloud.
     // Per-star: compute age, redden+brighten as we approach the lifetime,
@@ -1576,6 +1748,8 @@ export class GalaxyRegime extends Regime {
     const col = this.colAttr.array as Float32Array;
     const szArr = this.szAttr.array as Float32Array;
     const allBright = ctx.allStarsOn;
+    const epAge = this.epAge, popL = this.pop.L, popRGB = this.pop.rgb, popN = this.pop.n, popLog0 = this.pop.log0, popStep = this.pop.step;
+    const oldRefL = Math.max(this.oldLight[0], this.oldLight[1], this.oldLight[2], 1e-9);   // a parcel's light from its older stars
     const FLASH_DURATION = 0.0008;       // Gyr — supernova visual lasts ~1 Myr
     for (let i = 0; i < this.stars.length; i++) {
       const s = this.stars[i];
@@ -1685,6 +1859,22 @@ export class GalaxyRegime extends Regime {
           B = Math.min(0.30 * cooled, 0.16); S = STAR_S_MIN;
         }
       }
+      // A parcel that formed stars recently holds a compact young cluster,
+      // far brighter than any single star in it. Draw it at this point, in
+      // the cluster's own colour, by how much its light exceeds the parcel's
+      // old light. It fades as it ages and as it disperses into the glow.
+      const epA = epAge[i];
+      if (epA < CLUSTER_MYR && s.state !== 'absorbed') {
+        const f = Math.min(popN - 1.001, Math.max(0, (Math.log10(Math.max(epA, 1) / 1000) - popLog0) / popStep)), k = f | 0, t = f - k;
+        const ratio = SF_BURST * (popL[k] + (popL[k + 1] - popL[k]) * t) / oldRefL * (1 - epA / CLUSTER_MYR);
+        const Bc = Math.min(STAR_B_MAX, CLUSTER_GAIN * Math.sqrt(ratio));
+        if (Bc > B) {
+          B = Bc; S = Math.min(STAR_S_MAX, Math.max(S, CLUSTER_SIZE * Math.pow(Math.max(ratio, 0.05), 0.15)));
+          r = popRGB[k * 3] + (popRGB[k * 3 + 3] - popRGB[k * 3]) * t;
+          g = popRGB[k * 3 + 1] + (popRGB[k * 3 + 4] - popRGB[k * 3 + 1]) * t;
+          b = popRGB[k * 3 + 2] + (popRGB[k * 3 + 5] - popRGB[k * 3 + 2]) * t;
+        }
+      }
       if (allBright && s.state !== 'absorbed' && !(s.state === 'dead' && s.mass >= SUPERNOVA_MASS)) {
         // "All stars bright": every particle of the disk as a clear point,
         // whatever its luminosity, so the motion can be followed. Colours
@@ -1699,21 +1889,6 @@ export class GalaxyRegime extends Regime {
       szArr[i * 2 + 1] = spike >= 0 ? spike : Math.min(1, Math.max(0, (B - STAR_SPIKE_FROM) / STAR_SPIKE_SPAN));
     }
     this.szAttr.needsUpdate = true;
-    // Colour of the galaxy's combined light: each shining star's colour
-    // weighted by its luminosity (giants at GIANT_GAIN times theirs).
-    if ((this.lightTick++ % 30) === 0) {
-      let lr = 0, lg = 0, lb = 0;
-      for (const s of this.stars) {
-        const age = tG - s.birth;
-        if (age < 0 || s.state === 'dead' || s.state === 'absorbed') continue;
-        const giant = s.state === 'giant' || age / s.lifetime > 0.92;
-        const L = giant ? s.lum * GIANT_GAIN : s.lum;
-        if (giant) { lr += L * GIANT_RGB[0]; lg += L * GIANT_RGB[1]; lb += L * GIANT_RGB[2]; }
-        else { lr += L * s.baseColor.r; lg += L * s.baseColor.g; lb += L * s.baseColor.b; }
-      }
-      const m = Math.max(lr, lg, lb);
-      if (m > 0) this.lightRGB = [lr / m, lg / m, lb / m];
-    }
     this.posAttr.needsUpdate = true;
     this.colAttr.needsUpdate = true;
 
